@@ -12,7 +12,9 @@ jobs:
   auto-merge:
     name: Auto-merge Cargo minor & patch updates
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
@@ -25,7 +27,18 @@ jobs:
           steps.metadata.outputs.package-ecosystem == 'cargo' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
            steps.metadata.outputs.update-type == 'version-update:semver-minor')
-        run: gh pr merge --auto --squash "$PR_URL"
+        run: |
+          if [ "$(gh pr view "$PR_URL" --json mergeStateStatus -q .mergeStateStatus)" = "CLEAN" ]; then
+            gh pr merge --squash "$PR_URL"
+          else
+            gh pr merge --auto --squash "$PR_URL" || {
+              if [ "$(gh pr view "$PR_URL" --json mergeStateStatus -q .mergeStateStatus)" = "CLEAN" ]; then
+                gh pr merge --squash "$PR_URL"
+              else
+                exit 1
+              fi
+            }
+          fi
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
