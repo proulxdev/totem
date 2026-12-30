@@ -492,6 +492,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd299669dda1653203f6964918007a601ac97198f71d3db01c6037f32f0c15db"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -761,7 +770,7 @@ checksum = "6c2ee7020047e1a90076ef5b84c9e6ed8d675f0f7159083b83d4dde6a6740efe"
 dependencies = [
  "ahash",
  "log",
- "lz4_flex",
+ "lz4_flex 0.13.2",
  "profiling",
  "rbx_dom_weak",
  "rbx_reflection",
@@ -1143,7 +1152,7 @@ dependencies = [
  "assert_cmd",
  "blake3",
  "clap",
- "lz4_flex",
+ "lz4_flex 1.0.0",
  "predicates",
  "proptest",
  "rayon",
