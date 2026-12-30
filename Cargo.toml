@@ -23,7 +23,7 @@ rbx_types = "3.2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-toml = "0.8"
+toml = "1.2"
 walkdir = "3.1"
 zstd = "0.13.2"
 
