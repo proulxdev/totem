@@ -1,0 +1,34 @@
+[package]
+name = "totem"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Offline Rust CLI and library for build-time Roblox prefabs in Fully Managed Rojo workflows"
+license = "MIT"
+repository = "https://github.com/proulxdev/totem"
+homepage = "https://github.com/proulxdev/totem#readme"
+readme = "README.md"
+rust-version = "1.88"
+
+[dependencies]
+blake3 = "1.8"
+clap = { version = "4.5", features = ["derive"] }
+lz4_flex = "0.13.1"
+rayon = "1.12"
+rbx_binary = "3.1.0"
+rbx_dom_weak = "4.3.0"
+rbx_reflection = "7.0.1"
+rbx_reflection_database = "3.0.2"
+rbx_types = "3.2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "0.8"
+walkdir = "3.1"
+zstd = "0.13.2"
+
+[dev-dependencies]
+assert_cmd = "2.2"
+predicates = "3.1"
+proptest = "1.11"
+tempfile = "3.27"

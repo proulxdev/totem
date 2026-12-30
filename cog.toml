@@ -1,0 +1,29 @@
+from_latest_tag = false
+ignore_merge_commits = false
+ignore_fixup_commits = false
+disable_changelog = false
+disable_bump_commit = false
+branch_whitelist = ["main"]
+pre_bump_hooks = [
+  "cargo test --locked",
+  "cargo clippy --all-targets -- -D warnings",
+]
+post_bump_hooks = []
+
+[commit_types]
+feat = { changelog_title = "Features" }
+fix = { changelog_title = "Bug Fixes" }
+perf = { changelog_title = "Performance Improvements" }
+refactor = { changelog_title = "Refactoring" }
+docs = { changelog_title = "Documentation" }
+test = { changelog_title = "Tests" }
+ci = { changelog_title = "Continuous Integration" }
+chore = { changelog_title = "Chores" }
+
+[changelog]
+path = "CHANGELOG.md"
+template = "remote"
+remote = "github.com"
+owner = "proulxdev"
+repository = "totem"
+authors = []

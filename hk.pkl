@@ -1,0 +1,30 @@
+amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
+
+hooks {
+  ["pre-commit"] {
+    fix = true
+    stash = "git"
+    steps {
+      ["cargo_fmt"] = Builtins.cargo_fmt
+      ["cargo_clippy"] {
+        glob = List("**/*.rs", "Cargo.toml", "Cargo.lock")
+        check = "cargo clippy --all-targets -- -D warnings"
+      }
+      ["betterleaks"] = Builtins.betterleaks
+    }
+  }
+  ["pre-push"] {
+    steps {
+      ["cargo_fmt"] = Builtins.cargo_fmt
+      ["cargo_clippy"] {
+        glob = List("**/*.rs", "Cargo.toml", "Cargo.lock")
+        check = "cargo clippy --all-targets -- -D warnings"
+      }
+      ["cargo_test"] {
+        glob = List("**/*.rs", "Cargo.toml", "Cargo.lock")
+        check = "cargo test"
+      }
+    }
+  }
+}

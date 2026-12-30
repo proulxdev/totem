@@ -1,0 +1,283 @@
+use std::path::{Path, PathBuf};
+
+use rbx_dom_weak::{WeakDom, ustr};
+use rbx_types::{Ref, Variant};
+use serde_json::json;
+
+use crate::catalog::PrefabCatalog;
+use crate::config::TotemConfig;
+use crate::diagnostics::{CommandOutcome, Diagnostic, EXIT_DIRTY_CHILD, EXIT_FAILURE};
+use crate::dom::{
+    TOTEM_CHILD_HASH_ATTR, clear_children, destroy_path_if_exists, get_attr_string, get_attributes,
+    get_prefab_id_attr, get_tags, insert_totem_pivot_stub, read_binary_file, resolve_model_pivot,
+    serialize_binary_to_bytes, sorted_dedup_tags, try_find_instance_by_path,
+    write_binary_file_atomic,
+};
+use crate::error::TotemError;
+use crate::hash::{compute_child_hash_with_attr, diff_model_against_canonical_with_attr};
+
+#[derive(Debug, Clone)]
+pub struct DehydrateOptions {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub force: bool,
+    pub dry_run: bool,
+}
+
+pub fn dehydrate(opts: &DehydrateOptions, config: &TotemConfig) -> CommandOutcome {
+    if let Err(err) = config.validate_ranges() {
+        return CommandOutcome::failure(
+            EXIT_FAILURE,
+            "dehydrate",
+            json!({}),
+            vec![Diagnostic::error(
+                "CONFIG_ERROR",
+                String::new(),
+                err.to_string(),
+            )],
+        );
+    }
+
+    let mut dom = match read_binary_file(&opts.input) {
+        Ok(dom) => dom,
+        Err(err) => {
+            return CommandOutcome::failure(
+                EXIT_FAILURE,
+                "dehydrate",
+                json!({}),
+                vec![Diagnostic::error(
+                    "INPUT_READ_ERROR",
+                    opts.input.display().to_string(),
+                    err.to_string(),
+                )],
+            );
+        }
+    };
+
+    let catalog = if config.resolved_prefab_dir().exists() {
+        let (cat, load_diags) = PrefabCatalog::load_partial(config);
+        if !load_diags.is_empty() && cat.prefabs.is_empty() {
+            return CommandOutcome::failure(EXIT_FAILURE, "dehydrate", json!({}), load_diags);
+        }
+        cat
+    } else {
+        PrefabCatalog::default()
+    };
+
+    destroy_path_if_exists(&mut dom, &config.palette.target_path);
+
+    let mut dirty_diagnostics: Vec<Diagnostic> = Vec::new();
+    for search_root in &config.search_roots {
+        if let Some(root_ref) = try_find_instance_by_path(&dom, search_root)
+            && let Err(err) = check_dirty_children_recursive(
+                &dom,
+                root_ref,
+                &opts.input,
+                &catalog,
+                config,
+                &mut dirty_diagnostics,
+            )
+        {
+            return CommandOutcome::failure(
+                EXIT_FAILURE,
+                "dehydrate",
+                json!({}),
+                vec![Diagnostic::error(
+                    "DEHYDRATE_CHECK_ERROR",
+                    search_root,
+                    err.to_string(),
+                )],
+            );
+        }
+    }
+
+    if !dirty_diagnostics.is_empty() && !opts.force {
+        return CommandOutcome::failure(
+            EXIT_DIRTY_CHILD,
+            "dehydrate",
+            json!({
+                "dirty_prefabs": dirty_diagnostics.len(),
+                "dehydrated": 0,
+                "dry_run": opts.dry_run,
+            }),
+            dirty_diagnostics,
+        );
+    }
+
+    let mut collapsed_count = 0usize;
+    for search_root in &config.search_roots {
+        if let Some(root_ref) = try_find_instance_by_path(&dom, search_root)
+            && let Err(err) =
+                collapse_outermost_placements(&mut dom, root_ref, config, &mut collapsed_count)
+        {
+            return CommandOutcome::failure(
+                EXIT_FAILURE,
+                "dehydrate",
+                json!({ "dehydrated": collapsed_count }),
+                vec![Diagnostic::error(
+                    "DEHYDRATE_COLLAPSE_ERROR",
+                    search_root,
+                    err.to_string(),
+                )],
+            );
+        }
+    }
+
+    let serialized_bytes = if opts.dry_run {
+        match serialize_binary_to_bytes(&opts.output, &dom, dom.root().children()) {
+            Ok(bytes) => Some(bytes.len()),
+            Err(err) => {
+                return CommandOutcome::failure(
+                    EXIT_FAILURE,
+                    "dehydrate",
+                    json!({}),
+                    vec![Diagnostic::error(
+                        "OUTPUT_SERIALIZE_ERROR",
+                        opts.output.display().to_string(),
+                        err.to_string(),
+                    )],
+                );
+            }
+        }
+    } else {
+        if let Err(err) = write_binary_file_atomic(&opts.output, &dom, dom.root().children(), false)
+        {
+            return CommandOutcome::failure(
+                EXIT_FAILURE,
+                "dehydrate",
+                json!({}),
+                vec![Diagnostic::error(
+                    "OUTPUT_WRITE_ERROR",
+                    opts.output.display().to_string(),
+                    err.to_string(),
+                )],
+            );
+        }
+        None
+    };
+
+    let warnings: Vec<Diagnostic> = dirty_diagnostics
+        .into_iter()
+        .map(|d| Diagnostic::warning(d.code, d.instance_path, d.message))
+        .collect();
+
+    let mut summary = json!({
+        "dehydrated": collapsed_count,
+        "forced": opts.force,
+        "dirty_overridden": warnings.len(),
+        "dry_run": opts.dry_run,
+    });
+    if let (Some(bytes), Some(obj)) = (serialized_bytes, summary.as_object_mut()) {
+        obj.insert(
+            "would_write".to_string(),
+            json!(opts.output.display().to_string()),
+        );
+        obj.insert("planned_bytes".to_string(), json!(bytes));
+    }
+
+    CommandOutcome::success("dehydrate", summary, warnings)
+}
+
+fn check_dirty_children_recursive(
+    dom: &WeakDom,
+    node_ref: Ref,
+    input_path: &Path,
+    catalog: &PrefabCatalog,
+    config: &TotemConfig,
+    dirty_diagnostics: &mut Vec<Diagnostic>,
+) -> Result<(), TotemError> {
+    let inst = dom
+        .get_by_ref(node_ref)
+        .ok_or_else(|| TotemError::NotFound("missing instance during dirty check".into()))?;
+
+    if let Some(prefab_id) = get_prefab_id_attr(inst, &config.attribute_name)?
+        && let Some(attrs) = get_attributes(inst)
+        && let Some(stamped_hash) = get_attr_string(attrs, TOTEM_CHILD_HASH_ATTR)?
+    {
+        let recomputed = compute_child_hash_with_attr(dom, node_ref, &config.attribute_name)?;
+        let canonical = catalog.prefabs.get(prefab_id);
+        let matches_stamped = recomputed == stamped_hash;
+        let matches_canonical = canonical.is_some_and(|c| c.child_hash == recomputed);
+
+        if !matches_stamped && !matches_canonical {
+            let inst_path = dom.full_path_of(node_ref, "/");
+            let mut msg = format!(
+                "placed prefab '{prefab_id}' has unpromoted child modifications (stamped {stamped_hash}, recomputed {recomputed})"
+            );
+            if let Some(canon) = canonical {
+                let (eff_dom, eff_root) = canon.effective();
+                let deltas = diff_model_against_canonical_with_attr(
+                    dom,
+                    node_ref,
+                    eff_dom,
+                    eff_root,
+                    &config.attribute_name,
+                )?;
+                if !deltas.is_empty() {
+                    msg.push_str(&format!("\n  changes: {}", deltas.join("; ")));
+                }
+            }
+            msg.push_str(&format!(
+                "\n  hint: run `totem promote --input \"{}\" --instance \"{}\"` to save edits, or re-run with `--force` to discard.",
+                input_path.display(),
+                inst_path
+            ));
+            dirty_diagnostics.push(Diagnostic::error("DIRTY_CHILD", inst_path, msg));
+        }
+    }
+
+    for &child_ref in inst.children() {
+        check_dirty_children_recursive(
+            dom,
+            child_ref,
+            input_path,
+            catalog,
+            config,
+            dirty_diagnostics,
+        )?;
+    }
+    Ok(())
+}
+
+fn collapse_outermost_placements(
+    dom: &mut WeakDom,
+    node_ref: Ref,
+    config: &TotemConfig,
+    collapsed_count: &mut usize,
+) -> Result<(), TotemError> {
+    let is_prefab = {
+        let inst = dom
+            .get_by_ref(node_ref)
+            .ok_or_else(|| TotemError::NotFound("missing instance during dehydrate".into()))?;
+        get_prefab_id_attr(inst, &config.attribute_name)?.is_some()
+    };
+
+    if is_prefab {
+        let current_pivot = resolve_model_pivot(dom, node_ref);
+        clear_children(dom, node_ref);
+        insert_totem_pivot_stub(dom, node_ref, current_pivot);
+
+        if let Some(model) = dom.get_by_ref_mut(node_ref) {
+            if let Some(Variant::Attributes(attrs)) = model.properties.get_mut(&ustr("Attributes"))
+            {
+                attrs.remove(TOTEM_CHILD_HASH_ATTR);
+            }
+            if let Some(tags) = get_tags(model).cloned() {
+                model
+                    .properties
+                    .insert(ustr("Tags"), Variant::Tags(sorted_dedup_tags(&tags)));
+            }
+        }
+        *collapsed_count += 1;
+        return Ok(());
+    }
+
+    let children: Vec<Ref> = dom
+        .get_by_ref(node_ref)
+        .map(|i| i.children().to_vec())
+        .unwrap_or_default();
+    for child_ref in children {
+        collapse_outermost_placements(dom, child_ref, config, collapsed_count)?;
+    }
+    Ok(())
+}

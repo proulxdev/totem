@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset_suffix }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            asset_suffix: macos-aarch64
+            rustflags: ""
+            cross_arm64_linux: false
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            asset_suffix: macos-x86_64
+            rustflags: ""
+            cross_arm64_linux: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            asset_suffix: windows-x86_64
+            rustflags: "-C target-feature=+crt-static"
+            cross_arm64_linux: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            asset_suffix: linux-x86_64
+            rustflags: ""
+            cross_arm64_linux: false
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            asset_suffix: linux-aarch64
+            rustflags: ""
+            cross_arm64_linux: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Linux aarch64 cross toolchain
+        if: matrix.cross_arm64_linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu zip
+
+      - name: Ensure zip is installed on Linux
+        if: runner.os == 'Linux' && !matrix.cross_arm64_linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip
+
+      - name: Build release binary
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package zip archive and checksum (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist staging
+          cp "target/${{ matrix.target }}/release/totem" staging/totem
+          chmod +x staging/totem
+          asset="totem-${{ github.ref_name }}-${{ matrix.asset_suffix }}.zip"
+          (cd staging && zip -9 "../dist/${asset}" totem)
+          (cd dist && (sha256sum "${asset}" || shasum -a 256 "${asset}") > "${asset}.sha256")
+
+      - name: Package zip archive and checksum (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist, staging | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/totem.exe" "staging/totem.exe"
+          $asset = "totem-${{ github.ref_name }}-${{ matrix.asset_suffix }}.zip"
+          Compress-Archive -Path "staging/totem.exe" -DestinationPath "dist/$asset"
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$asset").Hash.ToLower()
+          "$hash  $asset" | Out-File -Encoding ascii -NoNewline "dist/$asset.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: totem-${{ matrix.asset_suffix }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate consolidated checksums
+        run: |
+          cd artifacts
+          cat *.sha256 > checksums.sha256
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "artifacts/*.zip"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
