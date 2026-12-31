@@ -1,5 +1,10 @@
 [tools]
-rust = "1.101.0"
+apm = "latest"
+betterleaks = "latest"
+cocogitto = "latest"
+"github:rojo-rbx/rojo" = "latest"
+hk = "latest"
+rust = "latest"
 
 [tasks.check]
 description = "Typecheck all targets"
