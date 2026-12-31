@@ -2,5 +2,6 @@ name: totem
 version: 0.1.0
 description: Offline Rust CLI and library for build-time Roblox prefabs in Fully Managed Rojo workflows
 dependencies:
-  apm: []
+  apm:
+    - blader/humanizer
 targets: []
