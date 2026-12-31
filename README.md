@@ -110,7 +110,12 @@ Split your Rojo config across three static `.project.json` files so live syncing
        "syncUnscriptable": true,
        "ignoreTrees": ["ServerStorage/_TotemPalette"],
        "ignoreProperties": {
-         "Instance": ["SerializedOverrides", "ExplorerIconContent"]
+         "Instance": [
+           "SerializedOverrides",
+           "ExplorerIconContent",
+           "SlimNormalizationData",
+           "UniqueId"
+         ]
        }
      }
    }
