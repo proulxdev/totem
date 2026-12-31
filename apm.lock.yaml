@@ -1,0 +1,20 @@
+lockfile_version: '4'
+apm_version: 1.0.2
+manifest_targets: []
+dependencies:
+- repo_url: blader/humanizer
+  name: humanizer
+  host: github.com
+  resolved_commit: 4440bf266fc1958ed52729e830c0c9139f6dbfc3
+  version: 5.0.2
+  package_type: marketplace_plugin
+  content_hash: sha256:5b3121d578f5145eadb094c062029e8d30c211021995cf1715dda9b479d33c9c
+  declared_license: MIT
+  carried_licenses:
+  - path: .apm/skills/6f6399248ff9bd19/skills/humanizer/LICENSE
+    source: .apm/skills/6f6399248ff9bd19/LICENSE
+    hash: sha256:4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96
+  - path: skills/humanizer/LICENSE
+    source: LICENSE
+    hash: sha256:4ac4810254ab36d45419141aeb8e69bf50652cfafe5b2dab947d06d44e5cbf96
+deployments: []
