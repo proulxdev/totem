@@ -2,6 +2,22 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.1](https://github.com/proulxdev/totem/compare/fd29692275655dcc9a7f86d5b42b92243fd40149..v0.2.1) - 2026-12-31
+#### Bug Fixes
+- (**dehydrate**) preserve Rojo primary IDs across round-trips - ([0f6aec3](https://github.com/proulxdev/totem/commit/0f6aec3a743aca7b954b91552e7e9771848555a3)) - Cameron Proulx
+- (**dehydrate**) strip inherited canonical root defaults - ([228ac75](https://github.com/proulxdev/totem/commit/228ac75f4d35fd162b52d5f4af886ec90f5d1f52)) - Cameron Proulx
+- (**hydrate**) use Studio-safe TotemChildHash attribute - ([939ebf5](https://github.com/proulxdev/totem/commit/939ebf52b0530b6bd02f553c15bbe6206d8f7dae)) - Cameron Proulx
+#### Documentation
+- (**syncback**) ignore UniqueId and SlimNormalizationData - ([294bfdf](https://github.com/proulxdev/totem/commit/294bfdfb9214c08439eff4db049b817b5fbdab34)) - Cameron Proulx
+- add contributor and release workflow guide - ([05a9439](https://github.com/proulxdev/totem/commit/05a9439cabc07d54a937489634d48e9536b3fc6f)) - Cameron Proulx
+- update README tagline - ([c9c0e2f](https://github.com/proulxdev/totem/commit/c9c0e2fa9f4e87099040d0a486c00e28374baeb6)) - Cameron Proulx
+#### Chores
+- (**apm**) add git instructions and ship skill - ([3130556](https://github.com/proulxdev/totem/commit/3130556567ad53c1305c510274a9542c4b098e18)) - Cameron Proulx
+- update crate, CLI, and APM descriptions - ([58e2391](https://github.com/proulxdev/totem/commit/58e239197781af9f6c981b294222bb6059dfb8df)) - Cameron Proulx
+- add commit guidelines instruction - ([fd29692](https://github.com/proulxdev/totem/commit/fd29692275655dcc9a7f86d5b42b92243fd40149)) - Cameron Proulx
+
+- - -
+
 ## [v0.2.0](https://github.com/proulxdev/totem/compare/3cf3026549d9ae4bcf265b8aa3a6152569569af6..v0.2.0) - 2026-12-31
 #### Features
 - ![BREAKING](https://img.shields.io/badge/BREAKING-red) ban script classes by default and scope place validation - ([8866f16](https://github.com/proulxdev/totem/commit/8866f164d4580f2e7a86bbacae5666f9ed14f4fd)) - Cameron Proulx
