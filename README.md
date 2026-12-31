@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/proulxdev/totem?style=flat-square)](https://github.com/proulxdev/totem/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](./LICENSE)
 
-Offline prefab builder for Fully Managed Rojo projects.
+Reusable Roblox Models for Rojo without Cloud Packages.
 
 In a [Fully Managed Rojo](https://create.roblox.com/docs/projects/rojo/fully-managed) project, built places don't have Package links, so changing a shared `.rbxm` leaves placed copies out of date. The Roblox docs give two options:
 
