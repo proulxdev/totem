@@ -11,7 +11,7 @@ use rbx_types::{
 use crate::cframe::{clean_zero_f32, inverse_cframe, mul_cframe};
 use crate::dom::{
     TOTEM_CHILD_HASH_ATTR, get_attributes, get_cframe, get_prefab_id_attr, get_tags,
-    get_world_pivot_data, is_base_part, resolve_model_pivot,
+    get_world_pivot_data, is_base_part, resolve_model_pivot, sorted_dedup_tags,
 };
 use crate::error::TotemError;
 
@@ -1192,5 +1192,113 @@ fn fmt_variant(v: &Variant) -> String {
         Variant::Color3uint8(c) => format!("Color3uint8({}, {}, {})", c.r, c.g, c.b),
         Variant::CFrame(cf) => format!("CFrame(pos={})", fmt_vec3(cf.position)),
         other => format!("{other:?}"),
+    }
+}
+
+/// Strip inherited canonical root properties, attributes, and tags from a collapsed placement
+/// `Model`, preserving per-placement overrides and `attr_name`.
+pub(crate) fn strip_canonical_model_defaults(
+    dom: &mut WeakDom,
+    model_ref: Ref,
+    prefab_id: &str,
+    canon_root: Option<&Instance>,
+    attr_name: &str,
+    strip_metadata_props: bool,
+) {
+    let canon_attrs = canon_root
+        .and_then(get_attributes)
+        .cloned()
+        .unwrap_or_default();
+    let canon_tags: BTreeSet<String> = canon_root
+        .and_then(get_tags)
+        .map(|t| t.iter().map(str::to_owned).collect())
+        .unwrap_or_default();
+
+    let Some(model) = dom.get_by_ref_mut(model_ref) else {
+        return;
+    };
+
+    if let Some(canon_inst) = canon_root {
+        let props_to_remove: Vec<_> = model
+            .properties
+            .iter()
+            .filter_map(|(&prop_name, val)| {
+                let key = prop_name.as_str();
+                if strip_metadata_props && matches!(key, "UniqueId" | "HistoryId" | "SourceAssetId")
+                {
+                    return Some(prop_name);
+                }
+                if matches!(
+                    key,
+                    "Attributes"
+                        | "Tags"
+                        | "PrimaryPart"
+                        | "WorldPivotData"
+                        | "NeedsPivotMigration"
+                        | "UniqueId"
+                        | "HistoryId"
+                        | "SourceAssetId"
+                ) {
+                    return None;
+                }
+                if let Some(canon_val) = canon_inst.properties.get(&prop_name)
+                    && quantized_variant_eq(val, canon_val)
+                {
+                    return Some(prop_name);
+                }
+                None
+            })
+            .collect();
+        for prop in props_to_remove {
+            model.properties.remove(&prop);
+        }
+    } else if strip_metadata_props {
+        for key in ["UniqueId", "HistoryId", "SourceAssetId"] {
+            model.properties.remove(&ustr(key));
+        }
+    }
+
+    if let Some(Variant::Attributes(attrs)) = model.properties.get_mut(&ustr("Attributes")) {
+        attrs.remove(TOTEM_CHILD_HASH_ATTR);
+        if canon_root.is_some() {
+            let keys_to_remove: Vec<String> = attrs
+                .iter()
+                .filter_map(|(k, v)| {
+                    if k == attr_name {
+                        return None;
+                    }
+                    if let Some(cv) = canon_attrs.get(k.as_str())
+                        && quantized_variant_eq(v, cv)
+                    {
+                        return Some(k.clone());
+                    }
+                    None
+                })
+                .collect();
+            for k in keys_to_remove {
+                attrs.remove(k.as_str());
+            }
+        }
+        attrs.insert(
+            attr_name.to_string(),
+            Variant::String(prefab_id.to_string()),
+        );
+    }
+
+    if let Some(tags) = get_tags(model).cloned() {
+        let override_tags: Vec<String> = if canon_root.is_some() {
+            tags.iter()
+                .filter(|t| !canon_tags.contains(*t))
+                .map(str::to_owned)
+                .collect()
+        } else {
+            tags.iter().map(str::to_owned).collect()
+        };
+        if override_tags.is_empty() {
+            model.properties.remove(&ustr("Tags"));
+        } else {
+            let sorted = sorted_dedup_tags(&rbx_types::Tags::from(override_tags));
+            model.properties.insert(ustr("Tags"), Variant::Tags(sorted));
+        }
     }
 }

@@ -5,7 +5,7 @@ use rbx_dom_weak::{InstanceBuilder, WeakDom, ustr};
 use rbx_types::{CFrame, Ref, Variant};
 use serde_json::json;
 
-use crate::catalog::{CanonicalPrefab, PrefabCatalog, find_cycle_reachable_from};
+use crate::catalog::{PrefabCatalog, find_cycle_reachable_from};
 use crate::cframe::{inverse_cframe, mul_cframe};
 use crate::config::TotemConfig;
 use crate::diagnostics::{CommandOutcome, Diagnostic, EXIT_DIRTY_CHILD, EXIT_FAILURE};
@@ -19,7 +19,8 @@ use crate::dom::{
 };
 use crate::error::TotemError;
 use crate::hash::{
-    compute_child_hash_with_attr, diff_model_against_canonical_with_attr, quantized_variant_eq,
+    compute_child_hash_with_attr, diff_model_against_canonical_with_attr,
+    strip_canonical_model_defaults,
 };
 use crate::validate::validate_dom_in_memory;
 
@@ -688,13 +689,18 @@ fn collapse_nested_placements_for_promote(
         clear_children(dom, node_ref);
         insert_totem_pivot_stub(dom, node_ref, pivot);
 
-        if let Some(canon) = catalog.prefabs.get(&id) {
-            strip_canonical_nested_defaults(dom, node_ref, &id, canon, config);
-        } else if let Some(model) = dom.get_by_ref_mut(node_ref)
-            && let Some(Variant::Attributes(attrs)) = model.properties.get_mut(&ustr("Attributes"))
-        {
-            attrs.remove(TOTEM_CHILD_HASH_ATTR);
-        }
+        let canon_root = catalog
+            .prefabs
+            .get(&id)
+            .and_then(|c| c.dom.get_by_ref(c.root_model_ref));
+        strip_canonical_model_defaults(
+            dom,
+            node_ref,
+            &id,
+            canon_root,
+            &config.attribute_name,
+            true,
+        );
         return Ok(());
     }
 
@@ -706,89 +712,4 @@ fn collapse_nested_placements_for_promote(
         collapse_nested_placements_for_promote(dom, child, root_ref, catalog, config)?;
     }
     Ok(())
-}
-
-fn strip_canonical_nested_defaults(
-    dom: &mut WeakDom,
-    nested_ref: Ref,
-    nested_id: &str,
-    canon: &CanonicalPrefab,
-    config: &TotemConfig,
-) {
-    let Some(canon_root) = canon.dom.get_by_ref(canon.root_model_ref) else {
-        return;
-    };
-    let canon_attrs = get_attributes(canon_root).cloned().unwrap_or_default();
-    let canon_tags: BTreeSet<String> = get_tags(canon_root)
-        .map(|t| t.iter().map(str::to_owned).collect())
-        .unwrap_or_default();
-
-    let Some(model) = dom.get_by_ref_mut(nested_ref) else {
-        return;
-    };
-
-    let props_to_remove: Vec<_> = model
-        .properties
-        .iter()
-        .filter_map(|(&prop_name, val)| {
-            let key = prop_name.as_str();
-            if matches!(key, "UniqueId" | "HistoryId" | "SourceAssetId") {
-                return Some(prop_name);
-            }
-            if matches!(
-                key,
-                "Attributes" | "Tags" | "PrimaryPart" | "WorldPivotData" | "NeedsPivotMigration"
-            ) {
-                return None;
-            }
-            if let Some(canon_val) = canon_root.properties.get(&prop_name)
-                && quantized_variant_eq(val, canon_val)
-            {
-                return Some(prop_name);
-            }
-            None
-        })
-        .collect();
-    for prop in props_to_remove {
-        model.properties.remove(&prop);
-    }
-
-    if let Some(Variant::Attributes(attrs)) = model.properties.get_mut(&ustr("Attributes")) {
-        attrs.remove(TOTEM_CHILD_HASH_ATTR);
-        let keys_to_remove: Vec<String> = attrs
-            .iter()
-            .filter_map(|(k, v)| {
-                if k == &config.attribute_name {
-                    return None;
-                }
-                if let Some(cv) = canon_attrs.get(k.as_str())
-                    && quantized_variant_eq(v, cv)
-                {
-                    return Some(k.clone());
-                }
-                None
-            })
-            .collect();
-        for k in keys_to_remove {
-            attrs.remove(k.as_str());
-        }
-        attrs.insert(
-            config.attribute_name.clone(),
-            Variant::String(nested_id.to_string()),
-        );
-    }
-
-    if let Some(tags) = get_tags(model).cloned() {
-        let override_tags: Vec<String> = tags
-            .iter()
-            .filter(|t| !canon_tags.contains(*t))
-            .map(str::to_owned)
-            .collect();
-        if override_tags.is_empty() {
-            model.properties.remove(&ustr("Tags"));
-        } else {
-            let sorted = sorted_dedup_tags(&rbx_types::Tags::from(override_tags));
-            model.properties.insert(ustr("Tags"), Variant::Tags(sorted));
-        }
-    }
 }
