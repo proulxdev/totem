@@ -3625,6 +3625,189 @@ fn studio_valid_child_hash_attr_and_missing_hash_dirty_check() {
     );
 }
 
+#[test]
+fn dehydrate_strips_inherited_canonical_defaults_and_preserves_overrides() {
+    let repo = FixtureRepo::new();
+    repo.write_config(
+        r#"
+search_roots = ["Workspace/Maps", "Workspace/Maps/Lane"]
+"#,
+    );
+
+    let mut bar_dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let mut bar_attrs = Attributes::new();
+    bar_attrs.insert(
+        "ChudBarricadeMaxHealth".to_string(),
+        Variant::Float64(150.0),
+    );
+    bar_attrs.insert("ChudBarricadeStages".to_string(), Variant::Float64(3.0));
+    bar_attrs.insert(
+        "ChudBarricadeDamageTeam".to_string(),
+        Variant::String("Survivors".to_string()),
+    );
+    let bar_root = bar_dom.insert(
+        bar_dom.root_ref(),
+        InstanceBuilder::new("Model")
+            .with_name("Barricade")
+            .with_property("Attributes", bar_attrs)
+            .with_property("Tags", Tags::from(vec!["Barricade".to_string()]))
+            .with_property("LevelOfDetail", Variant::Enum(rbx_types::Enum::from_u32(3))),
+    );
+    let base = bar_dom.insert(
+        bar_root,
+        make_part("Base", Vector3::new(5.0, 0.4, 16.0), CFrame::identity()),
+    );
+    bar_dom
+        .get_by_ref_mut(bar_root)
+        .unwrap()
+        .properties
+        .insert(ustr("PrimaryPart"), Variant::Ref(base));
+    repo.write_prefab("barricade", &bar_dom);
+
+    let (mut place, lane) = make_base_place_with_map("Lane");
+    place.insert(
+        lane,
+        make_stub(
+            "Barricade_01",
+            "barricade",
+            CFrame::new(Vector3::new(80.0, 0.7, 0.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    place.insert(
+        lane,
+        make_stub(
+            "Barricade_02",
+            "barricade",
+            CFrame::new(Vector3::new(110.0, 0.7, 0.0), Matrix3::identity()),
+            vec![
+                ("ChudBarricadeMaxHealth", Variant::Float64(300.0)),
+                ("Zone", Variant::String("North".to_string())),
+            ],
+            vec!["Boss"],
+        ),
+    );
+    repo.write_place("raw.rbxl", &place);
+
+    repo.cmd()
+        .args(["hydrate", "--input", "raw.rbxl", "--output", "game.rbxl"])
+        .assert()
+        .success();
+
+    let dehyd_out = repo
+        .cmd()
+        .args([
+            "--format",
+            "json",
+            "dehydrate",
+            "--input",
+            "game.rbxl",
+            "--output",
+            "dehydrated.rbxl",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(dehyd_out.status.code(), Some(0));
+    // Overlapping search_roots must not double-count dehydrated placements
+    assert_eq!(parse_report(&dehyd_out.stdout).summary["dehydrated"], 2);
+
+    let dehyd = read_binary_file(&repo.path().join("dehydrated.rbxl")).unwrap();
+    let b1 = dehyd
+        .get_by_ref(find_instance_by_path(&dehyd, "Workspace/Maps/Lane/Barricade_01").unwrap())
+        .unwrap();
+    let b1_attrs = get_attributes(b1).unwrap();
+    assert_eq!(b1_attrs.len(), 1);
+    assert_eq!(get_raw_string_attr(b1, "PrefabId"), Some("barricade"));
+    assert!(
+        get_tags(b1).is_none_or(|t| t.is_empty()),
+        "canonical tag leaked onto Barricade_01: {:?}",
+        b1.properties.get(&ustr("Tags"))
+    );
+    assert!(!b1.properties.contains_key(&ustr("LevelOfDetail")));
+
+    let b2 = dehyd
+        .get_by_ref(find_instance_by_path(&dehyd, "Workspace/Maps/Lane/Barricade_02").unwrap())
+        .unwrap();
+    let b2_attrs = get_attributes(b2).unwrap();
+    assert_eq!(b2_attrs.len(), 3);
+    assert_eq!(get_raw_string_attr(b2, "PrefabId"), Some("barricade"));
+    assert_eq!(
+        b2_attrs.get("ChudBarricadeMaxHealth"),
+        Some(&Variant::Float64(300.0))
+    );
+    assert_eq!(get_raw_string_attr(b2, "Zone"), Some("North"));
+    assert!(b2_attrs.get("ChudBarricadeStages").is_none());
+    assert!(b2_attrs.get("ChudBarricadeDamageTeam").is_none());
+    assert_eq!(
+        get_tags(b2).unwrap().iter().collect::<Vec<&str>>(),
+        vec!["Boss"]
+    );
+    assert!(!b2.properties.contains_key(&ustr("LevelOfDetail")));
+
+    // Update canonical prefab defaults (stages 3 -> 4, tag Barricade -> Destructible) and re-hydrate:
+    // neither Barricade_01 nor Barricade_02 kept sticky canonical defaults!
+    let mut updated_attrs = Attributes::new();
+    updated_attrs.insert(
+        "ChudBarricadeMaxHealth".to_string(),
+        Variant::Float64(150.0),
+    );
+    updated_attrs.insert("ChudBarricadeStages".to_string(), Variant::Float64(4.0));
+    updated_attrs.insert(
+        "ChudBarricadeDamageTeam".to_string(),
+        Variant::String("Survivors".to_string()),
+    );
+    let bar_root_mut = bar_dom.get_by_ref_mut(bar_root).unwrap();
+    bar_root_mut
+        .properties
+        .insert(ustr("Attributes"), Variant::Attributes(updated_attrs));
+    bar_root_mut.properties.insert(
+        ustr("Tags"),
+        Variant::Tags(Tags::from(vec!["Destructible".to_string()])),
+    );
+    repo.write_prefab("barricade", &bar_dom);
+
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--input",
+            "dehydrated.rbxl",
+            "--output",
+            "rehydrated.rbxl",
+        ])
+        .assert()
+        .success();
+
+    let rehyd = read_binary_file(&repo.path().join("rehydrated.rbxl")).unwrap();
+    let r1 = rehyd
+        .get_by_ref(find_instance_by_path(&rehyd, "Workspace/Maps/Lane/Barricade_01").unwrap())
+        .unwrap();
+    assert_eq!(
+        get_attributes(r1).unwrap().get("ChudBarricadeStages"),
+        Some(&Variant::Float64(4.0))
+    );
+    assert_eq!(
+        get_tags(r1).unwrap().iter().collect::<Vec<&str>>(),
+        vec!["Destructible"]
+    );
+
+    let r2 = rehyd
+        .get_by_ref(find_instance_by_path(&rehyd, "Workspace/Maps/Lane/Barricade_02").unwrap())
+        .unwrap();
+    assert_eq!(
+        get_attributes(r2).unwrap().get("ChudBarricadeMaxHealth"),
+        Some(&Variant::Float64(300.0))
+    );
+    assert_eq!(
+        get_attributes(r2).unwrap().get("ChudBarricadeStages"),
+        Some(&Variant::Float64(4.0))
+    );
+    assert_eq!(
+        get_tags(r2).unwrap().iter().collect::<Vec<&str>>(),
+        vec!["Boss", "Destructible"]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 12. Local Roblox Studio Tests (opt-in via `cargo test -- --ignored`)
 // ---------------------------------------------------------------------------

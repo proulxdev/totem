@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use rbx_dom_weak::{WeakDom, ustr};
-use rbx_types::{Ref, Variant};
+use rbx_dom_weak::WeakDom;
+use rbx_types::Ref;
 use serde_json::json;
 
 use crate::catalog::PrefabCatalog;
@@ -10,12 +10,15 @@ use crate::config::TotemConfig;
 use crate::diagnostics::{CommandOutcome, Diagnostic, EXIT_DIRTY_CHILD, EXIT_FAILURE};
 use crate::dom::{
     TOTEM_CHILD_HASH_ATTR, clear_children, destroy_path_if_exists, get_attr_string, get_attributes,
-    get_prefab_id_attr, get_tags, insert_totem_pivot_stub, is_collapsed_pivot_stub,
-    read_binary_file, resolve_model_pivot, serialize_binary_to_bytes, sorted_dedup_tags,
-    try_find_instance_by_path, write_binary_file_atomic,
+    get_prefab_id_attr, insert_totem_pivot_stub, is_collapsed_pivot_stub, read_binary_file,
+    resolve_model_pivot, serialize_binary_to_bytes, try_find_instance_by_path,
+    write_binary_file_atomic,
 };
 use crate::error::TotemError;
-use crate::hash::{compute_child_hash_with_attr, diff_model_against_canonical_with_attr};
+use crate::hash::{
+    compute_child_hash_with_attr, diff_model_against_canonical_with_attr,
+    strip_canonical_model_defaults,
+};
 
 #[derive(Debug, Clone)]
 pub struct DehydrateOptions {
@@ -107,11 +110,18 @@ pub fn dehydrate(opts: &DehydrateOptions, config: &TotemConfig) -> CommandOutcom
         );
     }
 
+    let mut collapsed_refs: HashSet<Ref> = HashSet::new();
     let mut collapsed_count = 0usize;
     for search_root in &config.search_roots {
         if let Some(root_ref) = try_find_instance_by_path(&dom, search_root)
-            && let Err(err) =
-                collapse_outermost_placements(&mut dom, root_ref, config, &mut collapsed_count)
+            && let Err(err) = collapse_outermost_placements(
+                &mut dom,
+                root_ref,
+                &catalog,
+                config,
+                &mut collapsed_refs,
+                &mut collapsed_count,
+            )
         {
             return CommandOutcome::failure(
                 EXIT_FAILURE,
@@ -273,32 +283,41 @@ fn check_dirty_children_recursive(
 fn collapse_outermost_placements(
     dom: &mut WeakDom,
     node_ref: Ref,
+    catalog: &PrefabCatalog,
     config: &TotemConfig,
+    collapsed_refs: &mut HashSet<Ref>,
     collapsed_count: &mut usize,
 ) -> Result<(), TotemError> {
-    let is_prefab = {
+    if collapsed_refs.contains(&node_ref) {
+        return Ok(());
+    }
+
+    let prefab_id_opt = {
         let inst = dom
             .get_by_ref(node_ref)
             .ok_or_else(|| TotemError::NotFound("missing instance during dehydrate".into()))?;
-        get_prefab_id_attr(inst, &config.attribute_name)?.is_some()
+        get_prefab_id_attr(inst, &config.attribute_name)?.map(str::to_owned)
     };
 
-    if is_prefab {
+    if let Some(prefab_id) = prefab_id_opt {
+        collapsed_refs.insert(node_ref);
         let current_pivot = resolve_model_pivot(dom, node_ref);
         clear_children(dom, node_ref);
         insert_totem_pivot_stub(dom, node_ref, current_pivot);
 
-        if let Some(model) = dom.get_by_ref_mut(node_ref) {
-            if let Some(Variant::Attributes(attrs)) = model.properties.get_mut(&ustr("Attributes"))
-            {
-                attrs.remove(TOTEM_CHILD_HASH_ATTR);
-            }
-            if let Some(tags) = get_tags(model).cloned() {
-                model
-                    .properties
-                    .insert(ustr("Tags"), Variant::Tags(sorted_dedup_tags(&tags)));
-            }
-        }
+        let canon_root = catalog
+            .prefabs
+            .get(&prefab_id)
+            .and_then(|c| c.dom.get_by_ref(c.root_model_ref));
+        strip_canonical_model_defaults(
+            dom,
+            node_ref,
+            &prefab_id,
+            canon_root,
+            &config.attribute_name,
+            false,
+        );
+
         *collapsed_count += 1;
         return Ok(());
     }
@@ -308,7 +327,14 @@ fn collapse_outermost_placements(
         .map(|i| i.children().to_vec())
         .unwrap_or_default();
     for child_ref in children {
-        collapse_outermost_placements(dom, child_ref, config, collapsed_count)?;
+        collapse_outermost_placements(
+            dom,
+            child_ref,
+            catalog,
+            config,
+            collapsed_refs,
+            collapsed_count,
+        )?;
     }
     Ok(())
 }
