@@ -10,8 +10,9 @@ use rbx_types::{
 
 use crate::cframe::{clean_zero_f32, inverse_cframe, mul_cframe};
 use crate::dom::{
-    TOTEM_CHILD_HASH_ATTR, get_attributes, get_cframe, get_prefab_id_attr, get_tags,
-    get_world_pivot_data, is_base_part, resolve_model_pivot, sorted_dedup_tags,
+    ROJO_TARGET_PRIMARY_PART_ATTR, TOTEM_CHILD_HASH_ATTR, get_attributes, get_cframe,
+    get_prefab_id_attr, get_tags, get_world_pivot_data, is_base_part, resolve_model_pivot,
+    sorted_dedup_tags,
 };
 use crate::error::TotemError;
 
@@ -1264,7 +1265,9 @@ pub(crate) fn strip_canonical_model_defaults(
             let keys_to_remove: Vec<String> = attrs
                 .iter()
                 .filter_map(|(k, v)| {
-                    if k == attr_name {
+                    if k == attr_name
+                        || (!strip_metadata_props && k == ROJO_TARGET_PRIMARY_PART_ATTR)
+                    {
                         return None;
                     }
                     if let Some(cv) = canon_attrs.get(k.as_str())

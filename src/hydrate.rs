@@ -12,11 +12,11 @@ use crate::cframe::{inverse_cframe, mul_cframe};
 use crate::config::TotemConfig;
 use crate::diagnostics::{CommandOutcome, Diagnostic, EXIT_FAILURE};
 use crate::dom::{
-    TOTEM_CHILD_HASH_ATTR, clear_children, clone_children_into, destroy_path_if_exists,
-    get_attributes, get_cframe, get_prefab_id_attr, get_tags, get_world_pivot_data, is_base_part,
-    read_binary_file, recreate_folder_at_path, remap_instance_refs, resolve_model_pivot,
-    serialize_binary_to_bytes, set_model_world_pivot, sorted_dedup_tags, try_find_instance_by_path,
-    write_binary_file_atomic,
+    ROJO_TARGET_PRIMARY_PART_ATTR, TOTEM_CHILD_HASH_ATTR, clear_children, clone_children_into,
+    destroy_path_if_exists, get_attributes, get_cframe, get_prefab_id_attr, get_tags,
+    get_world_pivot_data, is_base_part, read_binary_file, recreate_folder_at_path,
+    remap_instance_refs, resolve_model_pivot, serialize_binary_to_bytes, set_model_world_pivot,
+    sorted_dedup_tags, try_find_instance_by_path, write_binary_file_atomic,
 };
 use crate::error::TotemError;
 use crate::hash::compute_child_hash_with_attr;
@@ -454,6 +454,7 @@ fn hydrate_marker(
             && let Some(Variant::Attributes(attrs)) = marker.properties.get_mut(&ustr("Attributes"))
         {
             attrs.remove(TOTEM_CHILD_HASH_ATTR);
+            attrs.remove(ROJO_TARGET_PRIMARY_PART_ATTR);
         }
     } else {
         let child_hash = compute_child_hash_with_attr(dom, marker_ref, &config.attribute_name)?;
