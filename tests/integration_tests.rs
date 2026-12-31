@@ -19,11 +19,39 @@ use totem::config::TotemConfig;
 use totem::diagnostics::CommandReport;
 use totem::dom::{
     ROJO_ID_ATTR, ROJO_TARGET_PRIMARY_PART_ATTR, TOTEM_CHILD_HASH_ATTR, TOTEM_PIVOT_NAME,
-    find_dangling_refs, find_instance_by_path, get_attributes, get_cframe, get_part_size,
-    get_raw_string_attr, get_tags, is_base_part, read_binary_file, resolve_model_pivot,
-    set_model_world_pivot, write_binary_file_atomic,
+    find_dangling_refs, find_instance_by_path, get_attr_string, get_attributes, get_cframe,
+    get_part_size, get_raw_string_attr, get_tags, is_base_part, read_binary_file,
+    resolve_model_pivot, set_model_world_pivot, write_binary_file_atomic,
 };
-use totem::hash::compute_child_hash;
+use totem::hash::{TOTEM_CHILD_HASH_PREFIX, compute_child_hash};
+
+fn assert_valid_child_hash_format(hash: &str) {
+    assert!(
+        hash.starts_with(TOTEM_CHILD_HASH_PREFIX),
+        "TotemChildHash must use '{TOTEM_CHILD_HASH_PREFIX}' prefix, got '{hash}'"
+    );
+    assert_eq!(
+        hash.len(),
+        47,
+        "TotemChildHash must be 47 chars (<= 50 Studio Play limit), got {} ('{hash}')",
+        hash.len()
+    );
+    assert!(
+        hash.len() <= 50,
+        "TotemChildHash exceeds Studio 50-char limit: '{hash}'"
+    );
+    let is_bare_64_hex = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    assert!(
+        !is_bare_64_hex,
+        "TotemChildHash must not be bare 64-char hex: '{hash}'"
+    );
+    let payload = &hash[TOTEM_CHILD_HASH_PREFIX.len()..];
+    assert_eq!(
+        decode_base64(payload).len(),
+        32,
+        "TotemChildHash base64 payload must decode to 32 bytes: '{hash}'"
+    );
+}
 
 // ---------------------------------------------------------------------------
 // Programmatic Test Fixture Helpers (100% offline, rbx_dom_weak + rbx_binary)
@@ -780,18 +808,17 @@ fn nested_prefab_multi_level_hydration_overrides_and_bottom_up_promote() {
     assert_eq!(get_raw_string_attr(sb_l_inst, "Material"), Some("Cloth"));
     let sb_l_tags: Vec<&str> = get_tags(sb_l_inst).unwrap().iter().collect();
     assert_eq!(sb_l_tags, vec!["Left", "Sand"]);
-    assert!(
-        get_attributes(game.get_by_ref(gp1_ref).unwrap())
-            .unwrap()
-            .get(TOTEM_CHILD_HASH_ATTR)
-            .is_some()
-    );
-    assert!(
-        get_attributes(sb_l_inst)
-            .unwrap()
-            .get(TOTEM_CHILD_HASH_ATTR)
-            .is_some()
-    );
+    let gp1_hash = get_attr_string(
+        get_attributes(game.get_by_ref(gp1_ref).unwrap()).unwrap(),
+        TOTEM_CHILD_HASH_ATTR,
+    )
+    .unwrap()
+    .expect("GP_01 TotemChildHash");
+    assert_valid_child_hash_format(gp1_hash);
+    let sb_l_hash = get_attr_string(get_attributes(sb_l_inst).unwrap(), TOTEM_CHILD_HASH_ATTR)
+        .unwrap()
+        .expect("Sandbag_L TotemChildHash");
+    assert_valid_child_hash_format(sb_l_hash);
 
     // Palette entry for rooms/guard_post also expands nested models
     let pal_ref = find_instance_by_path(&game, "ServerStorage/_TotemPalette").unwrap();
@@ -1738,12 +1765,11 @@ fn overrides_lod_palette_release_and_determinism() {
         Some(&Variant::Int32(500))
     );
     assert_eq!(get_raw_string_attr(overridden, "Category"), Some("Defense"));
-    assert!(
-        get_attributes(overridden)
+    let overridden_hash =
+        get_attr_string(get_attributes(overridden).unwrap(), TOTEM_CHILD_HASH_ATTR)
             .unwrap()
-            .get(TOTEM_CHILD_HASH_ATTR)
-            .is_some()
-    );
+            .expect("overridden TotemChildHash");
+    assert_valid_child_hash_format(overridden_hash);
     assert_eq!(
         get_attributes(default_stamp).unwrap().get("MaxHealth"),
         Some(&Variant::Int32(100))
@@ -1766,12 +1792,13 @@ fn overrides_lod_palette_release_and_determinism() {
         .collect();
     assert_eq!(palette_names, vec!["props/barricade", "rooms/guard_post"]);
     let pal_gp_ref = dev.get_by_ref(palette_ref).unwrap().children()[1];
-    assert!(
-        get_attributes(dev.get_by_ref(pal_gp_ref).unwrap())
-            .unwrap()
-            .get(TOTEM_CHILD_HASH_ATTR)
-            .is_some()
-    );
+    let pal_gp_hash = get_attr_string(
+        get_attributes(dev.get_by_ref(pal_gp_ref).unwrap()).unwrap(),
+        TOTEM_CHILD_HASH_ATTR,
+    )
+    .unwrap()
+    .expect("palette TotemChildHash");
+    assert_valid_child_hash_format(pal_gp_hash);
 
     // Release mode omits TotemChildHash and _TotemPalette
     repo.cmd()
@@ -3556,7 +3583,7 @@ fn studio_valid_child_hash_attr_and_missing_hash_dirty_check() {
     );
     repo.write_place("raw.rbxl", &place);
 
-    // Dev hydrate writes `TotemChildHash`
+    // Dev hydrate writes `TotemChildHash` in Play-safe `v1:<base64>` format (47 chars <= 50)
     repo.cmd()
         .args(["hydrate", "--input", "raw.rbxl", "--output", "game.rbxl"])
         .assert()
@@ -3564,7 +3591,10 @@ fn studio_valid_child_hash_attr_and_missing_hash_dirty_check() {
     let hyd = read_binary_file(&repo.path().join("game.rbxl")).unwrap();
     let bar_ref = find_instance_by_path(&hyd, "Workspace/Maps/Arena/Barricade_01").unwrap();
     let bar_attrs = get_attributes(hyd.get_by_ref(bar_ref).unwrap()).unwrap();
-    assert!(bar_attrs.get(TOTEM_CHILD_HASH_ATTR).is_some());
+    let bar_hash = get_attr_string(bar_attrs, TOTEM_CHILD_HASH_ATTR)
+        .unwrap()
+        .expect("TotemChildHash attribute on hydrated model");
+    assert_valid_child_hash_format(bar_hash);
 
     // Release hydrate omits `TotemChildHash`
     repo.cmd()
@@ -4392,7 +4422,7 @@ local ok, err = pcall(function()
 		assert(turret:GetAttribute("Category") == "Defense", "Category mismatch")
 		assert(turret:GetAttribute("MaxHealth") == expectedHealth, "MaxHealth mismatch on " .. turret.Name)
 		local childHash = turret:GetAttribute("TotemChildHash")
-		assert(type(childHash) == "string" and #childHash > 0, "missing TotemChildHash")
+		assert(type(childHash) == "string" and string.sub(childHash, 1, 3) == "v1:" and #childHash == 47, "invalid TotemChildHash: " .. tostring(childHash))
 		assert(CollectionService:HasTag(turret, "Interactive"), "missing Interactive tag")
 		assert(CollectionService:HasTag(turret, "Boss") == expectBoss, "Boss tag mismatch on " .. turret.Name)
 	end

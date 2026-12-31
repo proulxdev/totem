@@ -17,6 +17,41 @@ use crate::dom::{
 use crate::error::TotemError;
 
 const QUANTIZE_SCALE: f64 = 1000.0;
+pub const TOTEM_CHILD_HASH_PREFIX: &str = "v1:";
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Format a 256-bit BLAKE3 digest as a Studio Play-safe `TotemChildHash` attribute value.
+///
+/// Roblox Studio's NextGenReplicator strips string attributes longer than 50 characters on
+/// Edit-to-Play copy (such as bare 64-char hex). Standard Base64 with a `"v1:"` prefix keeps
+/// the lossless 256-bit digest at 47 characters.
+pub fn encode_child_hash(digest: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(TOTEM_CHILD_HASH_PREFIX.len() + 44);
+    out.push_str(TOTEM_CHILD_HASH_PREFIX);
+
+    for chunk in digest.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(BASE64_ALPHABET[(triple >> 18) & 0x3f] as char);
+        out.push(BASE64_ALPHABET[(triple >> 12) & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64_ALPHABET[(triple >> 6) & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64_ALPHABET[triple & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+
+    out
+}
 
 #[inline]
 fn quantize_f64(v: f64) -> Option<i64> {
@@ -737,7 +772,8 @@ pub fn compute_child_hash_with_attr(
         hash_child_node(&mut hasher, dom, child_ref, inv_pivot, attr_name, &indices)?;
     }
 
-    Ok(hasher.finalize().to_hex().to_string())
+    let hash = hasher.finalize();
+    Ok(encode_child_hash(hash.as_bytes()))
 }
 
 /// Produce concise, actionable diff descriptions comparing a placed model's child
@@ -1303,5 +1339,95 @@ pub(crate) fn strip_canonical_model_defaults(
             let sorted = sorted_dedup_tags(&rbx_types::Tags::from(override_tags));
             model.properties.insert(ustr("Tags"), Variant::Tags(sorted));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rbx_dom_weak::InstanceBuilder;
+
+    fn is_bare_64_hex(s: &str) -> bool {
+        s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    #[test]
+    fn encode_child_hash_uses_v1_base64_within_studio_limit() {
+        assert_eq!(
+            encode_child_hash(&[0u8; 32]),
+            "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
+        assert_eq!(
+            encode_child_hash(&[0xffu8; 32]),
+            "v1://////////////////////////////////////////8="
+        );
+        let seq: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert_eq!(
+            encode_child_hash(&seq),
+            "v1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+        );
+
+        let encoded = encode_child_hash(&seq);
+        assert!(encoded.starts_with(TOTEM_CHILD_HASH_PREFIX));
+        assert_eq!(encoded.len(), 47);
+        assert!(encoded.len() <= 50);
+        assert!(!is_bare_64_hex(&encoded));
+    }
+
+    #[test]
+    fn compute_child_hash_returns_v1_base64_and_is_pivot_invariant() {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let model = dom.insert(
+            dom.root_ref(),
+            InstanceBuilder::new("Model")
+                .with_name("BoxModel")
+                .with_property(
+                    "WorldPivotData",
+                    Variant::OptionalCFrame(Some(CFrame::identity())),
+                ),
+        );
+        let part = dom.insert(
+            model,
+            InstanceBuilder::new("Part")
+                .with_name("Body")
+                .with_property("Size", Vector3::new(2.0, 4.0, 6.0))
+                .with_property(
+                    "CFrame",
+                    CFrame::new(Vector3::new(1.0, 2.0, 3.0), Matrix3::identity()),
+                ),
+        );
+
+        let h1 = compute_child_hash(&dom, model).expect("compute child hash");
+        assert!(h1.starts_with(TOTEM_CHILD_HASH_PREFIX));
+        assert_eq!(h1.len(), 47);
+        assert!(h1.len() <= 50);
+        assert!(!is_bare_64_hex(&h1));
+
+        // Translating model pivot and child together preserves pivot-relative hash
+        let shift = Vector3::new(25.0, -10.0, 40.0);
+        dom.get_by_ref_mut(model).unwrap().properties.insert(
+            ustr("WorldPivotData"),
+            Variant::OptionalCFrame(Some(CFrame::new(shift, Matrix3::identity()))),
+        );
+        dom.get_by_ref_mut(part).unwrap().properties.insert(
+            ustr("CFrame"),
+            Variant::CFrame(CFrame::new(
+                Vector3::new(1.0 + shift.x, 2.0 + shift.y, 3.0 + shift.z),
+                Matrix3::identity(),
+            )),
+        );
+        let h2 = compute_child_hash(&dom, model).expect("recompute shifted child hash");
+        assert_eq!(h1, h2);
+
+        // Editing a child property changes the hash while preserving format
+        dom.get_by_ref_mut(part)
+            .unwrap()
+            .properties
+            .insert(ustr("Size"), Variant::Vector3(Vector3::new(3.0, 4.0, 6.0)));
+        let h3 = compute_child_hash(&dom, model).expect("recompute edited child hash");
+        assert_ne!(h1, h3);
+        assert!(h3.starts_with(TOTEM_CHILD_HASH_PREFIX));
+        assert_eq!(h3.len(), 47);
+        assert!(!is_bare_64_hex(&h3));
     }
 }
