@@ -86,6 +86,9 @@ impl Default for ValidationConfig {
                 "EditableMesh".to_string(),
                 "BaseWrap".to_string(),
                 "PackageLink".to_string(),
+                "Script".to_string(),
+                "LocalScript".to_string(),
+                "ModuleScript".to_string(),
             ],
             allow_surface_appearance: true,
         }
@@ -170,6 +173,9 @@ enabled = true
 target_path = "ServerStorage/_TotemPalette"
 
 [validation]
+# Scripts belong in Rojo-managed .luau files (driven via CollectionService tags
+# and root Attributes). Remove these from `banned_classes` if you intentionally
+# embed scripts inside prefabs or maps.
 banned_classes = [
   "Terrain",
   "PartOperation",
@@ -179,6 +185,9 @@ banned_classes = [
   "EditableMesh",
   "BaseWrap",
   "PackageLink",
+  "Script",
+  "LocalScript",
+  "ModuleScript",
 ]
 allow_surface_appearance = true
 "#

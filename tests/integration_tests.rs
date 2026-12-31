@@ -15,6 +15,7 @@ use totem::cframe::{
     approx_eq_cframe, approx_eq_mat3, approx_eq_vec3, determinant, from_euler_angles_xyz,
     from_orientation_yxz, inverse_cframe, mul_cframe, mul_mat, transpose_mat,
 };
+use totem::config::TotemConfig;
 use totem::diagnostics::CommandReport;
 use totem::dom::{
     TOTEM_CHILD_HASH_ATTR, TOTEM_PIVOT_NAME, find_dangling_refs, find_instance_by_path,
@@ -2150,6 +2151,459 @@ allow_surface_appearance = false
     );
 }
 
+#[test]
+fn default_script_ban_enforced_in_prefabs_and_search_roots_but_allows_game_scripts() {
+    let repo = FixtureRepo::new();
+    let base_prefab = build_barricade_prefab(false);
+    repo.write_prefab("props/barricade", &base_prefab);
+
+    // 1. Canonical .rbxm prefabs containing Script, LocalScript, or ModuleScript are rejected
+    //    by `validate` and `hydrate` (including `--release` when unplaced in Workspace/Maps).
+    for (id, class_name) in [
+        ("props/with_script", "Script"),
+        ("props/with_local", "LocalScript"),
+        ("props/with_module", "ModuleScript"),
+    ] {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.insert(
+            dom.root_ref(),
+            InstanceBuilder::new("Model")
+                .with_name("BadModel")
+                .with_property(
+                    "WorldPivotData",
+                    Variant::OptionalCFrame(Some(CFrame::identity())),
+                ),
+        );
+        dom.insert(
+            root,
+            make_part("Body", Vector3::new(2.0, 2.0, 2.0), CFrame::identity()),
+        );
+        dom.insert(
+            root,
+            InstanceBuilder::new(class_name).with_name(format!("Embedded{class_name}")),
+        );
+        let path = repo.write_prefab(id, &dom);
+
+        let val_out = repo
+            .cmd()
+            .args(["--format", "json", "validate", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(
+            val_out.status.code(),
+            Some(1),
+            "validate must reject {class_name}"
+        );
+        assert!(
+            parse_report(&val_out.stdout)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "BANNED_CLASS" && d.message.contains(class_name))
+        );
+    }
+
+    let (clean_place, _map) = make_base_place_with_map("Arena");
+    let clean_raw = repo.write_place("build/clean_raw.rbxl", &clean_place);
+    let blocked_hyd = repo
+        .cmd()
+        .args([
+            "--format",
+            "json",
+            "hydrate",
+            "--release",
+            "--input",
+            clean_raw.to_str().unwrap(),
+            "--output",
+            "build/should_not_exist_rel.rbxl",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(blocked_hyd.status.code(), Some(1));
+    assert!(!repo.path().join("build/should_not_exist_rel.rbxl").exists());
+    let hyd_diags = parse_report(&blocked_hyd.stdout).diagnostics;
+    assert_eq!(
+        hyd_diags
+            .iter()
+            .filter(|d| d.code == "BANNED_CLASS")
+            .count(),
+        3,
+        "expected all 3 unplaced banned script prefabs reported: {hyd_diags:?}"
+    );
+
+    // Clean out the bad prefabs so remaining checks isolate `.rbxl` behavior.
+    for id in ["with_script", "with_local", "with_module"] {
+        fs::remove_file(repo.path().join(format!("assets/prefabs/props/{id}.rbxm"))).unwrap();
+    }
+
+    // 2. Normal Rojo scripts + Workspace/Terrain outside `search_roots` pass `validate` and `hydrate`.
+    let (mut place, arena_map) = make_base_place_with_map("Arena");
+    place.insert(
+        arena_map,
+        make_stub(
+            "Barricade_01",
+            "props/barricade",
+            CFrame::identity(),
+            vec![],
+            vec![],
+        ),
+    );
+    let ws = find_instance_by_path(&place, "Workspace").unwrap();
+    place.insert(ws, InstanceBuilder::new("Terrain").with_name("Terrain"));
+    let sss = place.insert(
+        place.root_ref(),
+        InstanceBuilder::new("ServerScriptService"),
+    );
+    place.insert(sss, InstanceBuilder::new("Script").with_name("GameLoop"));
+    let rs = place.insert(place.root_ref(), InstanceBuilder::new("ReplicatedStorage"));
+    let shared = place.insert(rs, InstanceBuilder::new("Folder").with_name("Shared"));
+    place.insert(
+        shared,
+        InstanceBuilder::new("ModuleScript").with_name("Config"),
+    );
+    let rf = place.insert(place.root_ref(), InstanceBuilder::new("ReplicatedFirst"));
+    place.insert(rf, InstanceBuilder::new("LocalScript").with_name("Boot"));
+    let sp = place.insert(place.root_ref(), InstanceBuilder::new("StarterPlayer"));
+    let sps = place.insert(sp, InstanceBuilder::new("StarterPlayerScripts"));
+    place.insert(sps, InstanceBuilder::new("LocalScript").with_name("Client"));
+    let ok_raw = repo.write_place("build/with_game_scripts.rbxl", &place);
+
+    repo.cmd()
+        .args(["validate", "--input", ok_raw.to_str().unwrap()])
+        .assert()
+        .success();
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--input",
+            ok_raw.to_str().unwrap(),
+            "--output",
+            "build/with_game_scripts_dev.rbxl",
+        ])
+        .assert()
+        .success();
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--release",
+            "--input",
+            ok_raw.to_str().unwrap(),
+            "--output",
+            "build/with_game_scripts_rel.rbxl",
+        ])
+        .assert()
+        .success();
+
+    // 3. Duplicate UniqueId outside `search_roots` still fails place validation.
+    let dup_uid = UniqueId::new(2, 200, 77);
+    let mut dup_outside = read_binary_file(&ok_raw).unwrap();
+    let rs_dup = find_instance_by_path(&dup_outside, "ReplicatedStorage").unwrap();
+    let m1 = dup_outside.insert(
+        rs_dup,
+        InstanceBuilder::new("ModuleScript")
+            .with_name("DupA")
+            .with_property("UniqueId", dup_uid),
+    );
+    let m2 = dup_outside.insert(
+        rs_dup,
+        InstanceBuilder::new("ModuleScript").with_name("DupB"),
+    );
+    let _ = m1;
+    dup_outside
+        .get_by_ref_mut(m2)
+        .unwrap()
+        .properties
+        .insert(ustr("UniqueId"), Variant::UniqueId(dup_uid));
+    let dup_outside_path = repo.write_place("build/dup_outside.rbxl", &dup_outside);
+    let out_dup_outside = repo
+        .cmd()
+        .args([
+            "--format",
+            "json",
+            "validate",
+            "--input",
+            dup_outside_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_dup_outside.status.code(), Some(1));
+    assert!(
+        parse_report(&out_dup_outside.stdout)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "DUPLICATE_UNIQUE_ID")
+    );
+
+    // 4. Scripts inside `search_roots` in `.rbxl` are rejected by both `validate --input` and `hydrate`
+    //    (even with overlapping search_roots, without duplicate diagnostics).
+    repo.write_config(
+        r#"
+search_roots = ["Workspace/Maps", "Workspace/Maps/Arena"]
+"#,
+    );
+    let mut bad_map_place = place;
+    let map_ref = find_instance_by_path(&bad_map_place, "Workspace/Maps/Arena").unwrap();
+    bad_map_place.insert(
+        map_ref,
+        InstanceBuilder::new("Script").with_name("MapScript"),
+    );
+    bad_map_place.insert(
+        map_ref,
+        InstanceBuilder::new("LocalScript").with_name("MapLocal"),
+    );
+    bad_map_place.insert(
+        map_ref,
+        InstanceBuilder::new("ModuleScript").with_name("MapModule"),
+    );
+    let bad_map_path = repo.write_place("build/bad_map.rbxl", &bad_map_place);
+
+    let out_val_bad_map = repo
+        .cmd()
+        .args([
+            "--format",
+            "json",
+            "validate",
+            "--input",
+            bad_map_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_val_bad_map.status.code(), Some(1));
+    assert_eq!(
+        parse_report(&out_val_bad_map.stdout)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "BANNED_CLASS")
+            .count(),
+        3
+    );
+
+    let out_hyd_bad_map = repo
+        .cmd()
+        .args([
+            "--format",
+            "json",
+            "hydrate",
+            "--input",
+            bad_map_path.to_str().unwrap(),
+            "--output",
+            "build/bad_map_out.rbxl",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_hyd_bad_map.status.code(), Some(1));
+    assert!(!repo.path().join("build/bad_map_out.rbxl").exists());
+    assert_eq!(
+        parse_report(&out_hyd_bad_map.stdout)
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "BANNED_CLASS")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn existing_banned_prefab_does_not_block_dehydrate_force_or_clean_promote_and_can_be_overridden() {
+    let repo = FixtureRepo::new();
+
+    // Canonical prefab initially embeds a Script.
+    let mut dirty_prefab = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let root = dirty_prefab.insert(
+        dirty_prefab.root_ref(),
+        InstanceBuilder::new("Model")
+            .with_name("Lamp")
+            .with_property(
+                "WorldPivotData",
+                Variant::OptionalCFrame(Some(CFrame::identity())),
+            ),
+    );
+    dirty_prefab.insert(
+        root,
+        make_part("Post", Vector3::new(1.0, 4.0, 1.0), CFrame::identity()),
+    );
+    dirty_prefab.insert(root, InstanceBuilder::new("Script").with_name("Flicker"));
+    repo.write_prefab("props/lamp", &dirty_prefab);
+
+    // 1. Place file with expanded `Lamp_01` still having the Script (simulates pre-upgrade save):
+    //    `dehydrate --force` still succeeds (not locked out by PrefabCatalog::load).
+    let (mut place_with_script, map1) = make_base_place_with_map("Plaza");
+    let mut attrs = Attributes::new();
+    attrs.insert(
+        "PrefabId".to_string(),
+        Variant::String("props/lamp".to_string()),
+    );
+    attrs.insert(
+        TOTEM_CHILD_HASH_ATTR.to_string(),
+        Variant::String("stale-hash".to_string()),
+    );
+    let placed1 = place_with_script.insert(
+        map1,
+        InstanceBuilder::new("Model")
+            .with_name("Lamp_01")
+            .with_property("Attributes", attrs)
+            .with_property(
+                "WorldPivotData",
+                Variant::OptionalCFrame(Some(CFrame::identity())),
+            ),
+    );
+    place_with_script.insert(
+        placed1,
+        make_part("Post", Vector3::new(1.0, 4.0, 1.0), CFrame::identity()),
+    );
+    let script_ref =
+        place_with_script.insert(placed1, InstanceBuilder::new("Script").with_name("Flicker"));
+    let unfixed_path = repo.write_place("build/unfixed.rbxl", &place_with_script);
+
+    repo.cmd()
+        .args([
+            "dehydrate",
+            "--force",
+            "--input",
+            unfixed_path.to_str().unwrap(),
+            "--output",
+            "build/forced.rbxl",
+        ])
+        .assert()
+        .success();
+
+    // Promoting while the Script is still inside the promoted model must fail cleanly.
+    let prom_bad = repo
+        .cmd()
+        .args([
+            "--format",
+            "json",
+            "promote",
+            "--input",
+            unfixed_path.to_str().unwrap(),
+            "--instance",
+            "Workspace/Maps/Plaza/Lamp_01",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(prom_bad.status.code(), Some(1));
+    assert!(
+        parse_report(&prom_bad.stdout)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "BANNED_CLASS")
+    );
+
+    // 2. Deleting the Script in Studio and promoting repairs the prefab cleanly!
+    place_with_script.destroy(script_ref);
+    let fixed_path = repo.write_place("build/fixed.rbxl", &place_with_script);
+    repo.cmd()
+        .args([
+            "promote",
+            "--input",
+            fixed_path.to_str().unwrap(),
+            "--instance",
+            "Workspace/Maps/Plaza/Lamp_01",
+        ])
+        .assert()
+        .success();
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--input",
+            "build/forced.rbxl",
+            "--output",
+            "build/repaired.rbxl",
+        ])
+        .assert()
+        .success();
+
+    // 3. Overriding validation.banned_classes to omit scripts allows embedded scripts end-to-end.
+    repo.write_config(
+        r#"
+[validation]
+banned_classes = ["Terrain", "PackageLink"]
+"#,
+    );
+    let mut script_prefab = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let sroot = script_prefab.insert(
+        script_prefab.root_ref(),
+        InstanceBuilder::new("Model")
+            .with_name("ScriptedDoor")
+            .with_property(
+                "WorldPivotData",
+                Variant::OptionalCFrame(Some(CFrame::identity())),
+            ),
+    );
+    script_prefab.insert(
+        sroot,
+        make_part("Frame", Vector3::new(3.0, 6.0, 1.0), CFrame::identity()),
+    );
+    script_prefab.insert(
+        sroot,
+        InstanceBuilder::new("Script").with_name("DoorServer"),
+    );
+    script_prefab.insert(
+        sroot,
+        InstanceBuilder::new("LocalScript").with_name("DoorPrompt"),
+    );
+    script_prefab.insert(
+        sroot,
+        InstanceBuilder::new("ModuleScript").with_name("DoorData"),
+    );
+    repo.write_prefab("props/scripted_door", &script_prefab);
+
+    let (mut custom_place, custom_map) = make_base_place_with_map("Plaza");
+    custom_place.insert(
+        custom_map,
+        make_stub(
+            "Door_01",
+            "props/scripted_door",
+            CFrame::identity(),
+            vec![],
+            vec![],
+        ),
+    );
+    custom_place.insert(
+        custom_map,
+        InstanceBuilder::new("ModuleScript").with_name("MapConfig"),
+    );
+    let custom_raw = repo.write_place("build/custom_raw.rbxl", &custom_place);
+
+    repo.cmd()
+        .args(["validate", "assets/prefabs"])
+        .assert()
+        .success();
+    repo.cmd()
+        .args(["validate", "--input", custom_raw.to_str().unwrap()])
+        .assert()
+        .success();
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--input",
+            custom_raw.to_str().unwrap(),
+            "--output",
+            "build/custom_hyd.rbxl",
+        ])
+        .assert()
+        .success();
+    repo.cmd()
+        .args([
+            "promote",
+            "--input",
+            "build/custom_hyd.rbxl",
+            "--instance",
+            "Workspace/Maps/Plaza/Door_01",
+        ])
+        .assert()
+        .success();
+    repo.cmd()
+        .args([
+            "dehydrate",
+            "--input",
+            "build/custom_hyd.rbxl",
+            "--output",
+            "build/custom_dehyd.rbxl",
+        ])
+        .assert()
+        .success();
+}
+
 // ---------------------------------------------------------------------------
 // 7. Roblox Studio Golden Oracle Validation
 // ---------------------------------------------------------------------------
@@ -3027,9 +3481,26 @@ fn actionable_dirty_diffs_dry_run_and_idempotency() {
     assert_eq!(out_prom_2.status.code(), Some(0));
     assert_eq!(parse_report(&out_prom_2.stdout).summary["unchanged"], true);
 
-    // totom init (creates totem.toml, refuses without --force, overwrites with --force)
+    // totem init (creates totem.toml matching defaults, refuses without --force, overwrites with --force)
+    let default_cfg = TotemConfig::default();
+    for cls in ["Script", "LocalScript", "ModuleScript"] {
+        assert!(
+            default_cfg
+                .validation
+                .banned_classes
+                .contains(&cls.to_string()),
+            "default banned_classes should contain {cls}"
+        );
+    }
     repo.cmd().args(["init"]).assert().success();
-    assert!(repo.path().join("totem.toml").exists());
+    let cfg_path = repo.path().join("totem.toml");
+    assert!(cfg_path.exists());
+    let loaded_cfg = TotemConfig::load(Some(&cfg_path)).expect("load generated totem.toml");
+    assert_eq!(loaded_cfg.prefab_dir, default_cfg.prefab_dir);
+    assert_eq!(loaded_cfg.attribute_name, default_cfg.attribute_name);
+    assert_eq!(loaded_cfg.search_roots, default_cfg.search_roots);
+    assert_eq!(loaded_cfg.palette, default_cfg.palette);
+    assert_eq!(loaded_cfg.validation, default_cfg.validation);
     assert_eq!(
         repo.cmd().args(["init"]).output().unwrap().status.code(),
         Some(1)
@@ -4176,7 +4647,30 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
     fs::create_dir_all(dest_pole.parent().unwrap()).unwrap();
     fs::copy(&studio_pole, &dest_pole).expect("copy totem_pole.rbxm");
 
-    // 2. Scaffold a Fully Managed Rojo project with Workspace/Maps and ServerStorage
+    // 2. Scaffold the recommended 3-project Fully Managed Rojo layout:
+    //    - src/ scripts (`Server`, `Client`, `Shared`)
+    //    - default.project.json (code-only, safe for `rojo serve`)
+    //    - build.project.json (code + Workspace/Maps + ServerStorage)
+    //    - syncback.project.json (Workspace/Maps + ServerStorage with syncbackRules)
+    fs::create_dir_all(repo.path().join("src/server")).unwrap();
+    fs::create_dir_all(repo.path().join("src/client")).unwrap();
+    fs::create_dir_all(repo.path().join("src/shared")).unwrap();
+    fs::write(
+        repo.path().join("src/server/init.server.luau"),
+        "print(\"server ready\")\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/client/init.client.luau"),
+        "print(\"client ready\")\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/shared/Config.luau"),
+        "return { Version = 1 }\n",
+    )
+    .unwrap();
+
     fs::create_dir_all(repo.path().join("assets/maps/Village")).unwrap();
     fs::create_dir_all(repo.path().join("assets/server_storage/KeepFolder")).unwrap();
     fs::write(
@@ -4192,15 +4686,92 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
   "name": "totem-e2e",
   "tree": {
     "$className": "DataModel",
-    "Workspace": {
-      "$className": "Workspace",
-      "Maps": {
-        "$path": "assets/maps"
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "Shared": { "$path": "src/shared" }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "Server": { "$path": "src/server" }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "Client": { "$path": "src/client" }
       }
     },
     "ServerStorage": {
       "$className": "ServerStorage",
+      "$ignoreUnknownInstances": true,
       "$path": "assets/server_storage"
+    },
+    "Workspace": {
+      "$className": "Workspace",
+      "$properties": { "FilteringEnabled": true }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+
+    fs::write(
+        repo.path().join("build.project.json"),
+        r#"{
+  "name": "totem-e2e",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "Shared": { "$path": "src/shared" }
+    },
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "Server": { "$path": "src/server" }
+    },
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "Client": { "$path": "src/client" }
+      }
+    },
+    "ServerStorage": {
+      "$className": "ServerStorage",
+      "$ignoreUnknownInstances": true,
+      "$path": "assets/server_storage"
+    },
+    "Workspace": {
+      "$className": "Workspace",
+      "$properties": { "FilteringEnabled": true },
+      "Maps": { "$path": "assets/maps" }
+    }
+  }
+}"#,
+    )
+    .unwrap();
+
+    fs::write(
+        repo.path().join("syncback.project.json"),
+        r#"{
+  "name": "totem-e2e",
+  "tree": {
+    "$className": "DataModel",
+    "ServerStorage": {
+      "$className": "ServerStorage",
+      "$path": "assets/server_storage"
+    },
+    "Workspace": {
+      "$className": "Workspace",
+      "Maps": { "$path": "assets/maps" }
+    }
+  },
+  "syncbackRules": {
+    "syncCurrentCamera": false,
+    "syncUnscriptable": true,
+    "ignoreTrees": ["ServerStorage/_TotemPalette"],
+    "ignoreProperties": {
+      "Instance": ["SerializedOverrides", "ExplorerIconContent"]
     }
   }
 }"#,
@@ -4269,14 +4840,20 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
         );
     };
 
-    // 3. Build raw place with Rojo, validate, and hydrate (dev + release)
-    run_rojo(&["build", "-o", "build/raw.rbxl"]);
+    // 3. Verify code-only default.project.json builds cleanly (no Workspace/Maps),
+    //    then build full raw place with build.project.json, validate, and hydrate (dev + release)
+    run_rojo(&["build", "-o", "build/code_only.rbxl"]);
+    let code_only_dom = read_binary_file(&repo.path().join("build/code_only.rbxl")).unwrap();
+    assert!(find_instance_by_path(&code_only_dom, "Workspace/Maps").is_err());
+    assert!(find_instance_by_path(&code_only_dom, "ServerScriptService/Server").is_ok());
+
+    run_rojo(&["build", "build.project.json", "-o", "build/raw.rbxl"]);
     repo.cmd()
         .args(["validate", "assets/prefabs"])
         .assert()
         .success();
     repo.cmd()
-        .args(["validate", "build/raw.rbxl"])
+        .args(["validate", "--input", "build/raw.rbxl"])
         .assert()
         .success();
     repo.cmd()
@@ -4377,9 +4954,18 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
         .assert()
         .success();
 
-    // 6. Sync back to disk with real Rojo 7.7.1 and verify clean repo state
+    // 6. Sync back to disk with real Rojo 7.7.1 using syncback.project.json and verify clean repo state
     run_rojo(&[
         "syncback",
+        "syncback.project.json",
+        "--dry-run",
+        "--list",
+        "--input",
+        "build/dehydrated.rbxl",
+    ]);
+    run_rojo(&[
+        "syncback",
+        "syncback.project.json",
         "--non-interactive",
         "--input",
         "build/dehydrated.rbxl",
@@ -4403,7 +4989,7 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
     assert!(!synced_pole_1.contains("UpperFace"));
 
     // 7. Rebuild from synced-back files with Rojo and re-hydrate with Totem
-    run_rojo(&["build", "-o", "build/rebuilt.rbxl"]);
+    run_rojo(&["build", "build.project.json", "-o", "build/rebuilt.rbxl"]);
     repo.cmd()
         .args([
             "hydrate",
@@ -4416,6 +5002,10 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
         .success();
 
     let rehyd = read_binary_file(&repo.path().join("build/rehydrated.rbxl")).unwrap();
+    assert!(find_instance_by_path(&rehyd, "ServerScriptService/Server").is_ok());
+    assert!(find_instance_by_path(&rehyd, "ReplicatedStorage/Shared/Config").is_ok());
+    assert!(find_instance_by_path(&rehyd, "StarterPlayer/StarterPlayerScripts/Client").is_ok());
+    assert!(find_instance_by_path(&rehyd, "ServerStorage/KeepFolder").is_ok());
     let r_p1 = find_instance_by_path(&rehyd, "Workspace/Maps/Village/TotemPole_01").unwrap();
     let r_p2 = find_instance_by_path(&rehyd, "Workspace/Maps/Village/TotemPole_02").unwrap();
     assert!(approx_eq_cframe(

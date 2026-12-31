@@ -14,6 +14,7 @@ use crate::dom::{
     TOTEM_CHILD_HASH_ATTR, find_cross_boundary_nested_refs, find_dangling_refs,
     find_dom_duplicate_unique_ids, get_attr_string, get_attributes, get_prefab_id_attr,
     is_collapsed_pivot_stub, prefab_id_to_path, read_binary_file, scan_binary_duplicate_unique_ids,
+    try_find_instance_by_path,
 };
 
 #[derive(Debug, Clone)]
@@ -21,7 +22,72 @@ pub struct ValidateOptions {
     pub paths: Vec<PathBuf>,
 }
 
+fn collect_banned_classes_in_subtree(
+    dom: &WeakDom,
+    root_ref: Ref,
+    banned: &BTreeSet<String>,
+    seen: &mut HashSet<Ref>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if banned.is_empty() {
+        return;
+    }
+    for inst in dom.descendants_of(root_ref) {
+        let r = inst.referent();
+        if r == dom.root_ref() || !seen.insert(r) {
+            continue;
+        }
+        if banned.contains(inst.class.as_str()) {
+            diagnostics.push(Diagnostic::error(
+                "BANNED_CLASS",
+                dom.full_path_of(r, "/"),
+                format!("instance uses banned class '{}'", inst.class),
+            ));
+        }
+    }
+}
+
+/// Validate canonical prefabs inside a loaded catalog against `banned_classes`.
+///
+/// Kept separate from `PrefabCatalog::load` so `promote` and `dehydrate --force`
+/// can still repair or overwrite an existing prefab that contains a banned class.
+pub fn validate_catalog_banned_classes(
+    catalog: &PrefabCatalog,
+    config: &TotemConfig,
+) -> Vec<Diagnostic> {
+    let banned = config.effective_banned_classes();
+    if banned.is_empty() {
+        return Vec::new();
+    }
+
+    let mut diagnostics = Vec::new();
+    for canonical in catalog.prefabs.values() {
+        let mut seen = HashSet::new();
+        let mut local = Vec::new();
+        collect_banned_classes_in_subtree(
+            &canonical.dom,
+            canonical.dom.root_ref(),
+            &banned,
+            &mut seen,
+            &mut local,
+        );
+        for mut diag in local {
+            diag.instance_path = if diag.instance_path.is_empty() {
+                canonical.path.display().to_string()
+            } else {
+                format!("{}:{}", canonical.path.display(), diag.instance_path)
+            };
+            diagnostics.push(diag);
+        }
+    }
+    diagnostics
+}
+
 /// Validate an in-memory `WeakDom` (used before writing outputs in `hydrate` and `promote`).
+///
+/// For model files (`is_model == true`), `banned_classes` is checked across the full model tree.
+/// For place files (`is_model == false`), `banned_classes` is scoped to `config.search_roots` so
+/// Rojo-managed scripts under `ServerScriptService`, `ReplicatedStorage`, etc. are permitted.
 pub fn validate_dom_in_memory(
     dom: &WeakDom,
     config: &TotemConfig,
@@ -29,17 +95,27 @@ pub fn validate_dom_in_memory(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let banned = config.effective_banned_classes();
+    let mut seen_refs = HashSet::new();
 
-    for inst in dom.descendants() {
-        if inst.referent() == dom.root_ref() {
-            continue;
-        }
-        if banned.contains(inst.class.as_str()) {
-            diagnostics.push(Diagnostic::error(
-                "BANNED_CLASS",
-                dom.full_path_of(inst.referent(), "/"),
-                format!("instance uses banned class '{}'", inst.class),
-            ));
+    if is_model {
+        collect_banned_classes_in_subtree(
+            dom,
+            dom.root_ref(),
+            &banned,
+            &mut seen_refs,
+            &mut diagnostics,
+        );
+    } else {
+        for search_root in &config.search_roots {
+            if let Some(root_ref) = try_find_instance_by_path(dom, search_root) {
+                collect_banned_classes_in_subtree(
+                    dom,
+                    root_ref,
+                    &banned,
+                    &mut seen_refs,
+                    &mut diagnostics,
+                );
+            }
         }
     }
 
