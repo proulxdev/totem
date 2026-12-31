@@ -1,3 +1,25 @@
 /target/
 *.rs.bk
 .DS_Store
+
+# APM dependencies and generated harness outputs
+apm_modules/
+.apm-local/
+.agents/
+.claude/
+.codex/
+.cursor/
+.gemini/
+.grok/
+.kiro/
+.opencode/
+.windsurf/
+.github/agents/
+.github/copilot/
+.github/copilot-instructions.md
+.github/instructions/
+.github/prompts/
+.github/skills/
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
