@@ -11,13 +11,13 @@ In a [Fully Managed Rojo](https://create.roblox.com/docs/projects/rojo/fully-man
 - **Markers swapped at runtime:** Updating the asset updates every placement, but in Studio you only see bare markers while building a level, and a script has to swap them in when the game runs.
 - **Full copies in each level:** You see the real models in Studio, but changing a shared asset means updating copies across every level by hand.
 
-Totem moves that swap to build time. Keep each reusable model once in `assets/prefabs/` and drop empty `Model` markers with a `PrefabId` attribute into your maps. Run `totem hydrate` to expand them into the `.rbxl` before opening Studio or publishing, and run `totem dehydrate` before `rojo syncback` so the expanded instances aren't saved into your map files.
+Totem moves that swap to build time. Store one copy of each reusable model in `assets/prefabs/` and drop empty `Model` markers with a `PrefabId` attribute into your maps. Run `totem hydrate` to expand them into the `.rbxl` before opening Studio or publishing, and run `totem dehydrate` before `rojo syncback` so the expanded instances aren't saved into your map files.
 
 ## Install
 
 Requires Rojo `7.7.1+`.
 
-- **mise:** add `"github:proulxdev/totem" = "0.1.0"` to `mise.toml`
+- **mise:** `mise use github:proulxdev/totem`
 - **Rokit:** `rokit add proulxdev/totem`
 - **Prebuilt binaries:** download from [GitHub Releases](https://github.com/proulxdev/totem/releases) (`macos-aarch64`, `macos-x86_64`, `windows-x86_64`, `linux-x86_64`, `linux-aarch64`)
 - **From source:** `cargo install --path . --locked`
@@ -32,21 +32,89 @@ Requires Rojo `7.7.1+`.
 
 2. Save reusable models as single-root `.rbxm` files under `assets/prefabs/` (for example, `assets/prefabs/buildings/cabin.rbxm`).
 
-3. In your map, add an empty `Model` under `Workspace/Maps/...` and give it a string attribute `PrefabId = "buildings/cabin"`.
+3. Place prefabs in your map (`Workspace/Maps/...`) in one of two ways: add an empty `Model` with a string attribute `PrefabId = "buildings/cabin"`, or run a dev `totem hydrate` and duplicate a hydrated model from `ServerStorage/_TotemPalette` into `Workspace/Maps/...` in Studio. Rename the placed copy if you like; `totem dehydrate` collapses it back into a marker.
 
 4. Build the place, edit in Studio, and sync back:
 
    ```bash
-   rojo build -o build/raw.rbxl
+   rojo build build.project.json -o build/raw.rbxl
    totem hydrate --input build/raw.rbxl --output build/game.rbxl
 
    # Open build/game.rbxl in Roblox Studio, make edits, and save
+   # Optional: live-sync Luau code safely while editing (uses code-only default.project.json)
+   rojo serve
 
    totem dehydrate --input build/game.rbxl --output build/dehydrated.rbxl
-   rojo syncback --input build/dehydrated.rbxl
+   rojo syncback syncback.project.json --input build/dehydrated.rbxl
    ```
 
-For release builds, pass `--release` to `totem hydrate`. That skips the `ServerStorage/_TotemPalette` folder and dev tracking attributes.
+For release builds, pass `--release` to `totem hydrate` to skip `ServerStorage/_TotemPalette` and dev tracking attributes while baking each prefab directly into `build/game.rbxl`.
+
+### Recommended Rojo `.project.json` setup
+
+Split your Rojo config across three static `.project.json` files so live syncing never wipes hydrated maps and `rojo syncback` never overwrites `src/`. Add `build/` to your project's `.gitignore` so intermediate `.rbxl` files stay untracked.
+
+1. **`default.project.json` (live code sync with `rojo serve`):**
+
+   In Rojo, `$ignoreUnknownInstances` defaults to `false` on `$path` nodes and does not apply recursively down subtrees. Mounting `Workspace/Maps` here causes `rojo serve` to reconcile dehydrated stubs on disk and delete hydrated prefab children in Studio. For the same reason, do not put a bare `$path` on `ServerStorage` without `"$ignoreUnknownInstances": true` (mount child folders such as `ServerStorage/Art` instead), or `rojo serve` will delete `ServerStorage/_TotemPalette`.
+
+   ```jsonc
+   {
+     "name": "my-game",
+     "tree": {
+       "$className": "DataModel",
+       // Your code, packages, and service $properties (no Workspace/Maps or assets/prefabs)
+       "Workspace": {
+         "$className": "Workspace",
+         "$properties": { "StreamingEnabled": true }
+       }
+     }
+   }
+   ```
+
+2. **`build.project.json` (full place build with `rojo build`):**
+
+   Keep shared entries in the same order as `default.project.json` for easy diffs, and keep `assets/prefabs/` outside the project tree so static map prefabs aren't duplicated into `ReplicatedStorage`. If scripts clone Studio-authored assets at runtime (such as models in `ReplicatedStorage/Art`), mount those folders in both `build.project.json` and `syncback.project.json`.
+
+   ```jsonc
+   {
+     "name": "my-game",
+     "tree": {
+       "$className": "DataModel",
+       // Same code, packages, and service $properties as default.project.json
+       "Workspace": {
+         "$className": "Workspace",
+         "$properties": { "StreamingEnabled": true },
+         "Maps": { "$path": "assets/maps" }
+       }
+     }
+   }
+   ```
+
+3. **`syncback.project.json` (Studio snapshot import with `rojo syncback`):**
+
+   Scope strictly to Studio-authored containers such as `Workspace/Maps`. Never include `src/`, packages, or `Terrain` (`Rojo 7.7.1` drops `VoxelGridAssetContentMap`, and Totem bans `Terrain` inside prefabs and `search_roots`). Check `ignoreProperties` against an untouched Studio save with `rojo syncback syncback.project.json --input build/dehydrated.rbxl --dry-run --list` after Studio or Rojo updates.
+
+   ```json
+   {
+     "name": "my-game",
+     "tree": {
+       "$className": "DataModel",
+       "Workspace": {
+         "$className": "Workspace",
+         "Maps": { "$path": "assets/maps" }
+       }
+     },
+     "syncbackRules": {
+       "syncCurrentCamera": false,
+       "syncUnscriptable": true,
+       "ignoreTrees": ["ServerStorage/_TotemPalette"],
+       "ignoreProperties": {
+         "Instance": ["SerializedOverrides", "ExplorerIconContent"]
+       }
+     }
+   }
+   ```
 
 ### Lifecycle
 
@@ -54,20 +122,20 @@ For release builds, pass `--release` to `totem hydrate`. That skips the `ServerS
 
 ```mermaid
 flowchart TD
-    assets["assets/ + src/"] -->|"rojo build"| raw["raw.rbxl"]
+    assets["assets/ + src/"] -->|"rojo build build.project.json"| raw["raw.rbxl"]
     raw --> hydrate(["totem hydrate"])
     prefabs["assets/prefabs/**/*.rbxm"] --> hydrate
     hydrate --> game["game.rbxl"]
-    game -->|"Edit in Roblox Studio"| dehydrate(["totem dehydrate"])
+    game -->|"Edit in Roblox Studio (optional: rojo serve)"| dehydrate(["totem dehydrate"])
     dehydrate -->|"exit code 0"| dehydrated["dehydrated.rbxl"]
-    dehydrated -->|"rojo syncback"| assets
+    dehydrated -->|"rojo syncback syncback.project.json"| assets
 ```
 
 #### Exit codes and modified prefabs
 
 ```mermaid
 flowchart TD
-    cmd(["totem hydrate / dehydrate / promote"]) --> status{"Exit code"}
+    cmd(["totem dehydrate / promote"]) --> status{"Exit code"}
 
     status -->|"0: success"| ok["Proceed to next step (warnings allowed)"]
     status -->|"1: error"| err["Abort: config, validation, prefab cycle, missing prefab, or I/O error"]
@@ -104,11 +172,12 @@ Global flags: `--config <PATH>` (defaults to `./totem.toml`) and `--format text`
 
 ## Rules and configuration
 
-- Each `.rbxm` under `assets/prefabs/` must have one top-level `Model`. Prefabs may nest other `PrefabId` models (cycles are rejected), and internal references (`PrimaryPart`, welds, constraints, `ObjectValue`) must stay within each prefab's own subtree (parents may reference a nested prefab `Model` itself, not instances inside it).
-- When editing a nested prefab inside a placed parent prefab, `totem promote` the innermost modified prefab first before promoting its parent. Always save composite prefabs with `totem promote` rather than Studio's **Save to File...** so nested prefabs collapse into stubs instead of keeping inherited defaults as sticky overrides.
+- Each `.rbxm` under `assets/prefabs/` must have one top-level `Model`. Prefabs can nest other `PrefabId` models without cycles. Internal references (`PrimaryPart`, welds, constraints, `ObjectValue`) must stay within each prefab's subtree; a parent prefab may reference a nested prefab's root `Model`, not instances inside it.
+- `Script`, `LocalScript`, and `ModuleScript` are banned by default inside prefabs and `search_roots` (normal scripts elsewhere in the place are unaffected). Edit `validation.banned_classes` in `totem.toml` if you need embedded scripts.
+- When editing a nested prefab inside a placed parent prefab, run `totem promote` on the innermost modified prefab before promoting its parent. Save composite prefabs with `totem promote` rather than Studio's **Save to File...** so nested prefabs collapse into stubs instead of keeping inherited defaults as sticky overrides.
 - Set `PrimaryPart` (or `WorldPivot`) on shared models so placements line up predictably.
-- Add `"ServerStorage/_TotemPalette"` to `syncbackRules.ignoreTrees` in your Rojo project config (even though `totem dehydrate` strips `_TotemPalette` automatically) so `rojo syncback` can safely manage `ServerStorage` alongside `Workspace/Maps`, `Lighting`, `SoundService`, and `StarterGui`.
-- Edit `totem.toml` (created by `totem init`) to change `prefab_dir`, `search_roots`, `palette`, or `validation.banned_classes`.
+- For `.rbxm` files under `assets/prefabs/` and `assets/maps/` in regular Git, use `rbx-merge` (`rbx-merge install --write-gitattributes` once per repo, plus `rbx-merge install` per clone) for text diffs and three-way property merges. Reserve Git LFS for source art (`.fbx`, `.psd`, textures).
+- Edit `totem.toml` (created by `totem init`) to change `prefab_dir`, `attribute_name`, `search_roots`, `palette`, or `validation.banned_classes`.
 
 ## License
 
