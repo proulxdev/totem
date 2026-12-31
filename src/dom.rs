@@ -13,7 +13,7 @@ use crate::cframe::{clean_zero_f32, mul_cframe};
 use crate::error::TotemError;
 
 pub const TOTEM_PIVOT_NAME: &str = "_TotemPivot";
-pub const TOTEM_CHILD_HASH_ATTR: &str = "_TotemChildHash";
+pub const TOTEM_CHILD_HASH_ATTR: &str = "TotemChildHash";
 
 const MAX_BINARY_CHUNK_BYTES: usize = 512 * 1024 * 1024;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -814,7 +814,7 @@ fn nested_prefab_multi_level_hydration_overrides_and_bottom_up_promote() {
         .assert()
         .success();
 
-    // Release mode strips _TotemChildHash at every nested depth and omits palette
+    // Release mode strips TotemChildHash at every nested depth and omits palette
     repo.cmd()
         .args([
             "hydrate",
@@ -840,7 +840,7 @@ fn nested_prefab_multi_level_hydration_overrides_and_bottom_up_promote() {
                 .unwrap()
                 .get(TOTEM_CHILD_HASH_ATTR)
                 .is_none(),
-            "release mode leaked _TotemChildHash on {path}"
+            "release mode leaked TotemChildHash on {path}"
         );
     }
 
@@ -1754,7 +1754,7 @@ fn overrides_lod_palette_release_and_determinism() {
         Some(&Variant::Enum(rbx_types::Enum::from_u32(3)))
     );
 
-    // Palette exists in alphabetical order with _TotemChildHash
+    // Palette exists in alphabetical order with TotemChildHash
     let palette_ref = find_instance_by_path(&dev, "ServerStorage/_TotemPalette").unwrap();
     let palette_names: Vec<String> = dev
         .get_by_ref(palette_ref)
@@ -1772,7 +1772,7 @@ fn overrides_lod_palette_release_and_determinism() {
             .is_some()
     );
 
-    // Release mode omits _TotemChildHash and _TotemPalette
+    // Release mode omits TotemChildHash and _TotemPalette
     repo.cmd()
         .args([
             "hydrate",
@@ -3529,6 +3529,102 @@ fn actionable_dirty_diffs_dry_run_and_idempotency() {
     );
 }
 
+#[test]
+fn studio_valid_child_hash_attr_and_missing_hash_dirty_check() {
+    assert_eq!(TOTEM_CHILD_HASH_ATTR, "TotemChildHash");
+    assert!(!TOTEM_CHILD_HASH_ATTR.starts_with('_'));
+    assert!(
+        !TOTEM_CHILD_HASH_ATTR
+            .to_ascii_lowercase()
+            .starts_with("rbx")
+    );
+
+    let repo = FixtureRepo::new();
+    repo.write_prefab("props/barricade", &build_barricade_prefab(false));
+
+    let (mut place, map) = make_base_place_with_map("Arena");
+    place.insert(
+        map,
+        make_stub(
+            "Barricade_01",
+            "props/barricade",
+            CFrame::new(Vector3::new(10.0, 0.0, 0.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    repo.write_place("raw.rbxl", &place);
+
+    // Dev hydrate writes `TotemChildHash`
+    repo.cmd()
+        .args(["hydrate", "--input", "raw.rbxl", "--output", "game.rbxl"])
+        .assert()
+        .success();
+    let hyd = read_binary_file(&repo.path().join("game.rbxl")).unwrap();
+    let bar_ref = find_instance_by_path(&hyd, "Workspace/Maps/Arena/Barricade_01").unwrap();
+    let bar_attrs = get_attributes(hyd.get_by_ref(bar_ref).unwrap()).unwrap();
+    assert!(bar_attrs.get(TOTEM_CHILD_HASH_ATTR).is_some());
+
+    // Release hydrate omits `TotemChildHash`
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--release",
+            "--input",
+            "raw.rbxl",
+            "--output",
+            "release.rbxl",
+        ])
+        .assert()
+        .success();
+    let rel = read_binary_file(&repo.path().join("release.rbxl")).unwrap();
+    let rel_ref = find_instance_by_path(&rel, "Workspace/Maps/Arena/Barricade_01").unwrap();
+    let rel_attrs = get_attributes(rel.get_by_ref(rel_ref).unwrap()).unwrap();
+    assert!(rel_attrs.get(TOTEM_CHILD_HASH_ATTR).is_none());
+
+    // Unedited release placement (no TotemChildHash) still dehydrates cleanly
+    repo.cmd()
+        .args([
+            "dehydrate",
+            "--input",
+            "release.rbxl",
+            "--output",
+            "dehyd_release_clean.rbxl",
+        ])
+        .assert()
+        .success();
+
+    // Edited placement without `TotemChildHash` (e.g. edited release build)
+    // still triggers DIRTY_CHILD exit 2 instead of silently losing child edits!
+    let mut no_hash_dirty = rel;
+    let rel_plank =
+        find_instance_by_path(&no_hash_dirty, "Workspace/Maps/Arena/Barricade_01/PlankA").unwrap();
+    no_hash_dirty
+        .get_by_ref_mut(rel_plank)
+        .unwrap()
+        .properties
+        .insert(ustr("Size"), Variant::Vector3(Vector3::new(9.0, 1.0, 1.0)));
+    repo.write_place("no_hash_dirty.rbxl", &no_hash_dirty);
+    let out_no_hash_dirty = repo
+        .cmd()
+        .args([
+            "--format",
+            "json",
+            "dehydrate",
+            "--input",
+            "no_hash_dirty.rbxl",
+            "--output",
+            "should_not_exist.rbxl",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out_no_hash_dirty.status.code(), Some(2));
+    assert_eq!(
+        parse_report(&out_no_hash_dirty.stdout).diagnostics[0].code,
+        "DIRTY_CHILD"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 12. Local Roblox Studio Tests (opt-in via `cargo test -- --ignored`)
 // ---------------------------------------------------------------------------
@@ -3943,8 +4039,8 @@ local ok, err = pcall(function()
 		assert(turret:GetAttribute("PrefabId") == "props/turret", "PrefabId mismatch")
 		assert(turret:GetAttribute("Category") == "Defense", "Category mismatch")
 		assert(turret:GetAttribute("MaxHealth") == expectedHealth, "MaxHealth mismatch on " .. turret.Name)
-		local childHash = turret:GetAttribute("_TotemChildHash")
-		assert(type(childHash) == "string" and #childHash > 0, "missing _TotemChildHash")
+		local childHash = turret:GetAttribute("TotemChildHash")
+		assert(type(childHash) == "string" and #childHash > 0, "missing TotemChildHash")
 		assert(CollectionService:HasTag(turret, "Interactive"), "missing Interactive tag")
 		assert(CollectionService:HasTag(turret, "Boss") == expectBoss, "Boss tag mismatch on " .. turret.Name)
 	end

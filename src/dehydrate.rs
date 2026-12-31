@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rbx_dom_weak::{WeakDom, ustr};
@@ -9,9 +10,9 @@ use crate::config::TotemConfig;
 use crate::diagnostics::{CommandOutcome, Diagnostic, EXIT_DIRTY_CHILD, EXIT_FAILURE};
 use crate::dom::{
     TOTEM_CHILD_HASH_ATTR, clear_children, destroy_path_if_exists, get_attr_string, get_attributes,
-    get_prefab_id_attr, get_tags, insert_totem_pivot_stub, read_binary_file, resolve_model_pivot,
-    serialize_binary_to_bytes, sorted_dedup_tags, try_find_instance_by_path,
-    write_binary_file_atomic,
+    get_prefab_id_attr, get_tags, insert_totem_pivot_stub, is_collapsed_pivot_stub,
+    read_binary_file, resolve_model_pivot, serialize_binary_to_bytes, sorted_dedup_tags,
+    try_find_instance_by_path, write_binary_file_atomic,
 };
 use crate::error::TotemError;
 use crate::hash::{compute_child_hash_with_attr, diff_model_against_canonical_with_attr};
@@ -67,6 +68,7 @@ pub fn dehydrate(opts: &DehydrateOptions, config: &TotemConfig) -> CommandOutcom
     destroy_path_if_exists(&mut dom, &config.palette.target_path);
 
     let mut dirty_diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut checked_refs: HashSet<Ref> = HashSet::new();
     for search_root in &config.search_roots {
         if let Some(root_ref) = try_find_instance_by_path(&dom, search_root)
             && let Err(err) = check_dirty_children_recursive(
@@ -75,6 +77,7 @@ pub fn dehydrate(opts: &DehydrateOptions, config: &TotemConfig) -> CommandOutcom
                 &opts.input,
                 &catalog,
                 config,
+                &mut checked_refs,
                 &mut dirty_diagnostics,
             )
         {
@@ -184,26 +187,53 @@ fn check_dirty_children_recursive(
     input_path: &Path,
     catalog: &PrefabCatalog,
     config: &TotemConfig,
+    checked_refs: &mut HashSet<Ref>,
     dirty_diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), TotemError> {
+    if !checked_refs.insert(node_ref) {
+        return Ok(());
+    }
+
     let inst = dom
         .get_by_ref(node_ref)
         .ok_or_else(|| TotemError::NotFound("missing instance during dirty check".into()))?;
 
-    if let Some(prefab_id) = get_prefab_id_attr(inst, &config.attribute_name)?
-        && let Some(attrs) = get_attributes(inst)
-        && let Some(stamped_hash) = get_attr_string(attrs, TOTEM_CHILD_HASH_ATTR)?
-    {
-        let recomputed = compute_child_hash_with_attr(dom, node_ref, &config.attribute_name)?;
+    if let Some(prefab_id) = get_prefab_id_attr(inst, &config.attribute_name)? {
+        let stamped_hash = match get_attributes(inst) {
+            Some(attrs) => get_attr_string(attrs, TOTEM_CHILD_HASH_ATTR)?,
+            None => None,
+        };
         let canonical = catalog.prefabs.get(prefab_id);
-        let matches_stamped = recomputed == stamped_hash;
-        let matches_canonical = canonical.is_some_and(|c| c.child_hash == recomputed);
 
-        if !matches_stamped && !matches_canonical {
+        let dirty_reason = if let Some(stamped) = stamped_hash {
+            let recomputed = compute_child_hash_with_attr(dom, node_ref, &config.attribute_name)?;
+            let matches_stamped = recomputed == stamped;
+            let matches_canonical = canonical.is_some_and(|c| c.child_hash == recomputed);
+            if !matches_stamped && !matches_canonical {
+                Some(format!(
+                    "placed prefab '{prefab_id}' has unpromoted child modifications (stamped {stamped}, recomputed {recomputed})"
+                ))
+            } else {
+                None
+            }
+        } else if !is_collapsed_pivot_stub(dom, node_ref)
+            && let Some(canon) = canonical
+        {
+            let recomputed = compute_child_hash_with_attr(dom, node_ref, &config.attribute_name)?;
+            if recomputed != canon.child_hash {
+                Some(format!(
+                    "placed prefab '{prefab_id}' has unpromoted child modifications (canonical {}, recomputed {recomputed})",
+                    canon.child_hash
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(mut msg) = dirty_reason {
             let inst_path = dom.full_path_of(node_ref, "/");
-            let mut msg = format!(
-                "placed prefab '{prefab_id}' has unpromoted child modifications (stamped {stamped_hash}, recomputed {recomputed})"
-            );
             if let Some(canon) = canonical {
                 let (eff_dom, eff_root) = canon.effective();
                 let deltas = diff_model_against_canonical_with_attr(
@@ -233,6 +263,7 @@ fn check_dirty_children_recursive(
             input_path,
             catalog,
             config,
+            checked_refs,
             dirty_diagnostics,
         )?;
     }
