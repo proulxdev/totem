@@ -12,9 +12,10 @@ use totem::cframe::{
 use totem::config::TotemConfig;
 use totem::dehydrate::{DehydrateOptions, dehydrate};
 use totem::dom::{
-    TOTEM_PIVOT_NAME, find_instance_by_path, get_cframe, get_part_size, read_binary_file,
-    write_binary_file_atomic,
+    TOTEM_CHILD_HASH_ATTR, TOTEM_PIVOT_NAME, find_instance_by_path, get_attr_string,
+    get_attributes, get_cframe, get_part_size, read_binary_file, write_binary_file_atomic,
 };
+use totem::hash::TOTEM_CHILD_HASH_PREFIX;
 use totem::hydrate::{HydrateOptions, hydrate};
 use totem::promote::{PromoteOptions, promote};
 
@@ -126,6 +127,16 @@ proptest! {
         prop_assert!(h1.report.ok);
 
         let dom1 = read_binary_file(&hyd1_path).unwrap();
+        let stamp1_ref = find_instance_by_path(&dom1, "Workspace/Maps/PropMap/Stamp").unwrap();
+        let stamp1_attrs = get_attributes(dom1.get_by_ref(stamp1_ref).unwrap()).unwrap();
+        let stamp1_hash = get_attr_string(stamp1_attrs, TOTEM_CHILD_HASH_ATTR)
+            .unwrap()
+            .expect("TotemChildHash on hyd1");
+        prop_assert!(stamp1_hash.starts_with(TOTEM_CHILD_HASH_PREFIX));
+        prop_assert_eq!(stamp1_hash.len(), 47);
+        prop_assert!(stamp1_hash.len() <= 50);
+        prop_assert!(!(stamp1_hash.len() == 64 && stamp1_hash.bytes().all(|b| b.is_ascii_hexdigit())));
+
         let box_a_ref = find_instance_by_path(&dom1, "Workspace/Maps/PropMap/Stamp/BoxA").unwrap();
         let box_b_ref = find_instance_by_path(&dom1, "Workspace/Maps/PropMap/Stamp/BoxB").unwrap();
         let box_a = dom1.get_by_ref(box_a_ref).unwrap();
