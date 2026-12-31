@@ -1,6 +1,6 @@
 [package]
 name = "totem"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 description = "Offline Rust CLI and library for build-time Roblox prefabs in Fully Managed Rojo workflows"
