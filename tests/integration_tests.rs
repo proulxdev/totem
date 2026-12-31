@@ -4487,6 +4487,364 @@ print("TOTEM_VERIFY_JSON:" .. HttpService:JSONEncode({{
     );
 }
 
+#[test]
+#[ignore = "requires a local Roblox Studio installation; run with `cargo test -- --ignored`"]
+fn local_studio_play_mode_preserves_child_hash() {
+    #[derive(Debug, Deserialize)]
+    struct PlayReport {
+        ok: bool,
+        authority_server_enabled: bool,
+        server_hashes: BTreeMap<String, Option<String>>,
+        client_hashes: BTreeMap<String, Option<String>>,
+        palette_hash: Option<String>,
+        removed_attribute_logs: Vec<String>,
+        error: Option<String>,
+    }
+
+    let repo = FixtureRepo::new();
+    repo.write_prefab("props/barricade", &build_barricade_prefab(false));
+    repo.write_prefab("props/turret", &build_barricade_prefab(true));
+    let mut gp_dom = build_guard_post_prefab();
+    let gp_root = gp_dom.root().children()[0];
+    gp_dom.insert(
+        gp_root,
+        make_stub(
+            "FrontBarricade",
+            "props/barricade",
+            CFrame::new(Vector3::new(2.0, 0.5, 0.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    repo.write_prefab("rooms/guard_post", &gp_dom);
+
+    let (mut place, map) = make_base_place_with_map("Arena");
+    let starter_player = place.insert(place.root_ref(), InstanceBuilder::new("StarterPlayer"));
+    place.insert(starter_player, InstanceBuilder::new("StarterPlayerScripts"));
+    place.insert(place.root_ref(), InstanceBuilder::new("ReplicatedStorage"));
+    place.insert(
+        place.root_ref(),
+        InstanceBuilder::new("ServerScriptService"),
+    );
+    place.insert(
+        map,
+        make_stub(
+            "Barricade_01",
+            "props/barricade",
+            CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    place.insert(
+        map,
+        make_stub(
+            "Barricade_02",
+            "props/barricade",
+            CFrame::new(Vector3::new(10.0, 0.0, 0.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    place.insert(
+        map,
+        make_stub(
+            "Turret_01",
+            "props/turret",
+            CFrame::new(Vector3::new(-10.0, 0.0, 0.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    place.insert(
+        map,
+        make_stub(
+            "GuardPost_01",
+            "rooms/guard_post",
+            CFrame::new(Vector3::new(25.0, 0.0, 12.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    repo.write_place("raw.rbxl", &place);
+
+    repo.cmd()
+        .args(["hydrate", "--input", "raw.rbxl", "--output", "game.rbxl"])
+        .assert()
+        .success();
+
+    let hyd = read_binary_file(&repo.path().join("game.rbxl")).unwrap();
+    let expected_hash = |path: &str| -> String {
+        let r = find_instance_by_path(&hyd, path).unwrap();
+        let attrs = get_attributes(hyd.get_by_ref(r).unwrap()).unwrap();
+        let h = get_attr_string(attrs, TOTEM_CHILD_HASH_ATTR)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing TotemChildHash at {path}"))
+            .to_string();
+        assert_valid_child_hash_format(&h);
+        h
+    };
+
+    let exp_bar1 = expected_hash("Workspace/Maps/Arena/Barricade_01");
+    let exp_bar2 = expected_hash("Workspace/Maps/Arena/Barricade_02");
+    let exp_tur1 = expected_hash("Workspace/Maps/Arena/Turret_01");
+    let exp_gp1 = expected_hash("Workspace/Maps/Arena/GuardPost_01");
+    let exp_nested = expected_hash("Workspace/Maps/Arena/GuardPost_01/FrontBarricade");
+    let pal_folder = find_instance_by_path(&hyd, "ServerStorage/_TotemPalette").unwrap();
+    let pal_bar_ref = hyd
+        .get_by_ref(pal_folder)
+        .unwrap()
+        .children()
+        .iter()
+        .copied()
+        .find(|&r| hyd.get_by_ref(r).unwrap().name == "props/barricade")
+        .expect("palette props/barricade");
+    let exp_palette = {
+        let attrs = get_attributes(hyd.get_by_ref(pal_bar_ref).unwrap()).unwrap();
+        let h = get_attr_string(attrs, TOTEM_CHILD_HASH_ATTR)
+            .unwrap()
+            .expect("missing TotemChildHash on palette props/barricade")
+            .to_string();
+        assert_valid_child_hash_format(&h);
+        h
+    };
+
+    let luau_script = r#"--!strict
+local HttpService = game:GetService("HttpService")
+local LogService = game:GetService("LogService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+local StarterPlayer = game:GetService("StarterPlayer")
+local StudioTestService = game:GetService("StudioTestService")
+
+local okOuter, errOuter = xpcall(function()
+	local authorityEnabled = false
+	pcall(function()
+		local ws: any = workspace
+		for _, item in ipairs((Enum :: any).AuthorityMode:GetEnumItems()) do
+			if item.Name == "Server" then
+				ws.AuthorityMode = item
+				authorityEnabled = true
+			end
+		end
+	end)
+
+	local re = Instance.new("RemoteEvent")
+	re.Name = "TotemPlayHashReport"
+	re.Parent = ReplicatedStorage
+
+	local clientScript = Instance.new("LocalScript")
+	clientScript.Name = "TotemPlayHashClient"
+	clientScript.Source = [[
+local LogService = game:GetService("LogService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+task.wait(0.8)
+local arena = workspace:WaitForChild("Maps", 5):WaitForChild("Arena", 5)
+local bar1 = arena:WaitForChild("Barricade_01", 5)
+local bar2 = arena:WaitForChild("Barricade_02", 5)
+local tur1 = arena:WaitForChild("Turret_01", 5)
+local gp1 = arena:WaitForChild("GuardPost_01", 5)
+local nested = gp1:WaitForChild("FrontBarricade", 5)
+
+local hashes = {
+	Barricade_01 = bar1:GetAttribute("TotemChildHash"),
+	Barricade_02 = bar2:GetAttribute("TotemChildHash"),
+	Turret_01 = tur1:GetAttribute("TotemChildHash"),
+	GuardPost_01 = gp1:GetAttribute("TotemChildHash"),
+	FrontBarricade = nested:GetAttribute("TotemChildHash"),
+}
+
+local removedLogs = {}
+local targetPattern = "Removed invalid " .. "attribute"
+for _, entry in ipairs(LogService:GetLogHistory()) do
+	if string.find(entry.message, targetPattern, 1, true) then
+		table.insert(removedLogs, entry.message)
+	end
+end
+
+local remote = ReplicatedStorage:WaitForChild("TotemPlayHashReport", 5) :: RemoteEvent
+remote:FireServer({ hashes = hashes, removedLogs = removedLogs })
+]]
+	local sps = StarterPlayer:FindFirstChildOfClass("StarterPlayerScripts")
+	assert(sps ~= nil, "missing StarterPlayerScripts")
+	clientScript.Parent = sps
+
+	local serverScript = Instance.new("Script")
+	serverScript.Name = "TotemPlayHashServer"
+	serverScript.Source = [[
+local LogService = game:GetService("LogService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+local StudioTestService = game:GetService("StudioTestService")
+
+local clientPayload: any = nil
+local remote = ReplicatedStorage:WaitForChild("TotemPlayHashReport", 5) :: RemoteEvent
+remote.OnServerEvent:Connect(function(_, payload)
+	clientPayload = payload
+end)
+
+if #Players:GetPlayers() == 0 then
+	Players.PlayerAdded:Wait()
+end
+local deadline = os.clock() + 10
+while clientPayload == nil and os.clock() < deadline do
+	task.wait(0.1)
+end
+task.wait(0.3)
+
+local arena = workspace:WaitForChild("Maps", 5):WaitForChild("Arena", 5)
+local bar1 = arena:WaitForChild("Barricade_01", 5)
+local bar2 = arena:WaitForChild("Barricade_02", 5)
+local tur1 = arena:WaitForChild("Turret_01", 5)
+local gp1 = arena:WaitForChild("GuardPost_01", 5)
+local nested = gp1:WaitForChild("FrontBarricade", 5)
+
+local serverHashes = {
+	Barricade_01 = bar1:GetAttribute("TotemChildHash"),
+	Barricade_02 = bar2:GetAttribute("TotemChildHash"),
+	Turret_01 = tur1:GetAttribute("TotemChildHash"),
+	GuardPost_01 = gp1:GetAttribute("TotemChildHash"),
+	FrontBarricade = nested:GetAttribute("TotemChildHash"),
+}
+
+local paletteHash = nil
+local palette = ServerStorage:FindFirstChild("_TotemPalette")
+if palette then
+	local palBar = palette:FindFirstChild("props/barricade")
+	if palBar then
+		paletteHash = palBar:GetAttribute("TotemChildHash")
+	end
+end
+
+local removedLogs = {}
+local targetPattern = "Removed invalid " .. "attribute"
+for _, entry in ipairs(LogService:GetLogHistory()) do
+	if string.find(entry.message, targetPattern, 1, true) then
+		table.insert(removedLogs, entry.message)
+	end
+end
+if clientPayload and clientPayload.removedLogs then
+	for _, msg in ipairs(clientPayload.removedLogs) do
+		table.insert(removedLogs, msg)
+	end
+end
+
+StudioTestService:EndTest({
+	ok = clientPayload ~= nil,
+	server_hashes = serverHashes,
+	client_hashes = if clientPayload then clientPayload.hashes else {},
+	palette_hash = paletteHash,
+	removed_attribute_logs = removedLogs,
+})
+]]
+	serverScript.Parent = ServerScriptService
+
+	task.wait(3)
+	local ok, testRes = pcall(function()
+		return StudioTestService:ExecutePlayModeAsync({ play_hash_check = true })
+	end)
+
+	local outerRemoved = {}
+	local targetPattern = "Removed invalid " .. "attribute"
+	for _, entry in ipairs(LogService:GetLogHistory()) do
+		if string.find(entry.message, targetPattern, 1, true) then
+			table.insert(outerRemoved, entry.message)
+		end
+	end
+
+	local combinedLogs = {}
+	if ok and type(testRes) == "table" and type(testRes.removed_attribute_logs) == "table" then
+		for _, msg in ipairs(testRes.removed_attribute_logs) do
+			table.insert(combinedLogs, msg)
+		end
+	end
+	for _, msg in ipairs(outerRemoved) do
+		table.insert(combinedLogs, msg)
+	end
+
+	print("TOTEM_PLAY_HASH_JSON:" .. HttpService:JSONEncode({
+		ok = ok and type(testRes) == "table" and testRes.ok == true,
+		authority_server_enabled = authorityEnabled,
+		server_hashes = if ok and type(testRes) == "table" then testRes.server_hashes else {},
+		client_hashes = if ok and type(testRes) == "table" then testRes.client_hashes else {},
+		palette_hash = if ok and type(testRes) == "table" then testRes.palette_hash else nil,
+		removed_attribute_logs = combinedLogs,
+		error = if not ok then tostring(testRes) elseif type(testRes) ~= "table" or not testRes.ok then "client report missing" else nil,
+	}))
+end, debug.traceback)
+if not okOuter then
+	print("TOTEM_PLAY_HASH_JSON:" .. HttpService:JSONEncode({
+		ok = false,
+		authority_server_enabled = false,
+		server_hashes = {},
+		client_hashes = {},
+		palette_hash = nil,
+		removed_attribute_logs = {},
+		error = tostring(errOuter),
+	}))
+end
+"#;
+
+    let script_path = repo.path().join("verify_play_hash.luau");
+    fs::write(&script_path, luau_script).unwrap();
+
+    let output = run_studio_luau(Some(&repo.path().join("game.rbxl")), &script_path);
+    assert!(
+        !output.contains("Removed invalid attribute"),
+        "Studio output contained invalid-attribute warning:\n{output}"
+    );
+    let report: PlayReport = output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("TOTEM_PLAY_HASH_JSON:"))
+        .filter_map(|json_str| serde_json::from_str::<PlayReport>(json_str).ok())
+        .next()
+        .unwrap_or_else(|| {
+            panic!("could not find TOTEM_PLAY_HASH_JSON line in Studio output:\n{output}")
+        });
+
+    assert!(
+        report.ok,
+        "Studio Play-mode hash test failed: {:?}\nfull output:\n{output}",
+        report.error
+    );
+    assert!(
+        report.authority_server_enabled,
+        "expected Enum.AuthorityMode.Server to exercise Studio Play-mode attribute validation"
+    );
+    assert!(
+        report.removed_attribute_logs.is_empty(),
+        "unexpected Removed invalid attribute warnings: {:?}",
+        report.removed_attribute_logs
+    );
+
+    let expected = [
+        ("Barricade_01", exp_bar1),
+        ("Barricade_02", exp_bar2),
+        ("Turret_01", exp_tur1),
+        ("GuardPost_01", exp_gp1),
+        ("FrontBarricade", exp_nested),
+    ];
+    for (name, exp) in expected {
+        assert_eq!(
+            report.server_hashes.get(name).and_then(|v| v.as_deref()),
+            Some(exp.as_str()),
+            "server TotemChildHash mismatch during Play for {name}"
+        );
+        assert_eq!(
+            report.client_hashes.get(name).and_then(|v| v.as_deref()),
+            Some(exp.as_str()),
+            "client TotemChildHash mismatch during Play for {name}"
+        );
+    }
+    assert_eq!(
+        report.palette_hash.as_deref(),
+        Some(exp_palette.as_str()),
+        "ServerStorage._TotemPalette TotemChildHash mismatch during Play"
+    );
+}
+
 fn decode_base64(input: &str) -> Vec<u8> {
     fn val(b: u8) -> Option<u8> {
         match b {
