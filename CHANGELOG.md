@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.2](https://github.com/proulxdev/totem/compare/6b9880b8235071c16a22a98a2dc42602106b8f3f..v0.2.2) - 2026-12-31
+#### Bug Fixes
+- (**hash**) encode TotemChildHash as Play-safe v1 base64 - ([6b9880b](https://github.com/proulxdev/totem/commit/6b9880b8235071c16a22a98a2dc42602106b8f3f)) - Cameron Proulx
+#### Tests
+- (**studio**) verify TotemChildHash survives Play mode - ([dd8a738](https://github.com/proulxdev/totem/commit/dd8a73828475db09f4daf4ee94240827f5b3fd95)) - Cameron Proulx
+
+- - -
+
 ## [v0.2.1](https://github.com/proulxdev/totem/compare/fd29692275655dcc9a7f86d5b42b92243fd40149..v0.2.1) - 2026-12-31
 #### Bug Fixes
 - (**dehydrate**) preserve Rojo primary IDs across round-trips - ([0f6aec3](https://github.com/proulxdev/totem/commit/0f6aec3a743aca7b954b91552e7e9771848555a3)) - Cameron Proulx
