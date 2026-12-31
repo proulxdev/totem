@@ -18,9 +18,10 @@ use totem::cframe::{
 use totem::config::TotemConfig;
 use totem::diagnostics::CommandReport;
 use totem::dom::{
-    TOTEM_CHILD_HASH_ATTR, TOTEM_PIVOT_NAME, find_dangling_refs, find_instance_by_path,
-    get_attributes, get_cframe, get_part_size, get_raw_string_attr, get_tags, is_base_part,
-    read_binary_file, resolve_model_pivot, set_model_world_pivot, write_binary_file_atomic,
+    ROJO_ID_ATTR, ROJO_TARGET_PRIMARY_PART_ATTR, TOTEM_CHILD_HASH_ATTR, TOTEM_PIVOT_NAME,
+    find_dangling_refs, find_instance_by_path, get_attributes, get_cframe, get_part_size,
+    get_raw_string_attr, get_tags, is_base_part, read_binary_file, resolve_model_pivot,
+    set_model_world_pivot, write_binary_file_atomic,
 };
 use totem::hash::compute_child_hash;
 
@@ -3808,6 +3809,174 @@ search_roots = ["Workspace/Maps", "Workspace/Maps/Lane"]
     );
 }
 
+#[test]
+fn dehydrate_preserves_rojo_primary_id_without_collisions_and_promote_strips_rojo_attrs() {
+    let repo = FixtureRepo::new();
+    repo.write_prefab("props/barricade", &build_barricade_prefab(false));
+
+    let (mut place, map) = make_base_place_with_map("CorridorMap");
+    let corridor = place.insert(map, InstanceBuilder::new("Model").with_name("Corridor"));
+    place.insert(
+        corridor,
+        make_stub(
+            "Barricade_01",
+            "props/barricade",
+            CFrame::new(Vector3::new(10.0, 0.0, 0.0), Matrix3::identity()),
+            vec![(
+                ROJO_TARGET_PRIMARY_PART_ATTR,
+                Variant::String("rojo-id-01".into()),
+            )],
+            vec![],
+        ),
+    );
+    // Simulate duplicate in Studio sharing the same Rojo_Target_PrimaryPart
+    place.insert(
+        corridor,
+        make_stub(
+            "Barricade_02",
+            "props/barricade",
+            CFrame::new(Vector3::new(20.0, 0.0, 0.0), Matrix3::identity()),
+            vec![(
+                ROJO_TARGET_PRIMARY_PART_ATTR,
+                Variant::String("rojo-id-01".into()),
+            )],
+            vec![],
+        ),
+    );
+    repo.write_place("raw.rbxl", &place);
+
+    // Release hydrate strips Rojo_Target_PrimaryPart
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--release",
+            "--input",
+            "raw.rbxl",
+            "--output",
+            "release.rbxl",
+        ])
+        .assert()
+        .success();
+    let rel = read_binary_file(&repo.path().join("release.rbxl")).unwrap();
+    let rel_b1 = rel
+        .get_by_ref(
+            find_instance_by_path(&rel, "Workspace/Maps/CorridorMap/Corridor/Barricade_01")
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(get_raw_string_attr(rel_b1, ROJO_TARGET_PRIMARY_PART_ATTR).is_none());
+
+    // Dev hydrate keeps Rojo_Target_PrimaryPart so dehydrate can restore _TotemPivot's Rojo_Id
+    repo.cmd()
+        .args(["hydrate", "--input", "raw.rbxl", "--output", "game.rbxl"])
+        .assert()
+        .success();
+    repo.cmd()
+        .args([
+            "dehydrate",
+            "--input",
+            "game.rbxl",
+            "--output",
+            "dehyd1.rbxl",
+        ])
+        .assert()
+        .success();
+    // Second dehydrate is idempotent (keeps restored Rojo_Id without false collision)
+    repo.cmd()
+        .args([
+            "dehydrate",
+            "--input",
+            "dehyd1.rbxl",
+            "--output",
+            "dehyd2.rbxl",
+        ])
+        .assert()
+        .success();
+
+    let dehyd = read_binary_file(&repo.path().join("dehyd2.rbxl")).unwrap();
+    let b1_piv = dehyd
+        .get_by_ref(
+            find_instance_by_path(
+                &dehyd,
+                "Workspace/Maps/CorridorMap/Corridor/Barricade_01/_TotemPivot",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        get_raw_string_attr(b1_piv, ROJO_ID_ATTR),
+        Some("rojo-id-01")
+    );
+    let b1_stub = dehyd
+        .get_by_ref(
+            find_instance_by_path(&dehyd, "Workspace/Maps/CorridorMap/Corridor/Barricade_01")
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        get_raw_string_attr(b1_stub, ROJO_TARGET_PRIMARY_PART_ATTR),
+        Some("rojo-id-01")
+    );
+
+    // Duplicate Barricade_02 did not get a colliding Rojo_Id and had stale Rojo_Target_PrimaryPart removed
+    let b2_piv = dehyd
+        .get_by_ref(
+            find_instance_by_path(
+                &dehyd,
+                "Workspace/Maps/CorridorMap/Corridor/Barricade_02/_TotemPivot",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(get_raw_string_attr(b2_piv, ROJO_ID_ATTR).is_none());
+    let b2_stub = dehyd
+        .get_by_ref(
+            find_instance_by_path(&dehyd, "Workspace/Maps/CorridorMap/Corridor/Barricade_02")
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(get_raw_string_attr(b2_stub, ROJO_TARGET_PRIMARY_PART_ATTR).is_none());
+
+    // Promote on a Rojo-synced model strips Rojo_Id and Rojo_Target_* from canonical .rbxm
+    let mut prom_place = read_binary_file(&repo.path().join("game.rbxl")).unwrap();
+    let plank_a = find_instance_by_path(
+        &prom_place,
+        "Workspace/Maps/CorridorMap/Corridor/Barricade_01/PlankA",
+    )
+    .unwrap();
+    let mut p_attrs = Attributes::new();
+    p_attrs.insert(ROJO_ID_ATTR.to_string(), Variant::String("part-id".into()));
+    prom_place
+        .get_by_ref_mut(plank_a)
+        .unwrap()
+        .properties
+        .insert(ustr("Attributes"), Variant::Attributes(p_attrs));
+    repo.write_place("prom_rojo.rbxl", &prom_place);
+    repo.cmd()
+        .args([
+            "promote",
+            "--input",
+            "prom_rojo.rbxl",
+            "--instance",
+            "Workspace/Maps/CorridorMap/Corridor/Barricade_01",
+            "--id",
+            "props/from_rojo",
+            "--keep-root-overrides",
+        ])
+        .assert()
+        .success();
+
+    let promoted =
+        read_binary_file(&repo.path().join("assets/prefabs/props/from_rojo.rbxm")).unwrap();
+    for inst in promoted.descendants() {
+        if let Some(attrs) = get_attributes(inst) {
+            for (k, _) in attrs {
+                assert!(k != ROJO_ID_ATTR && !k.starts_with("Rojo_Target_"));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 12. Local Roblox Studio Tests (opt-in via `cargo test -- --ignored`)
 // ---------------------------------------------------------------------------
@@ -5050,7 +5219,12 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
     "syncUnscriptable": true,
     "ignoreTrees": ["ServerStorage/_TotemPalette"],
     "ignoreProperties": {
-      "Instance": ["SerializedOverrides", "ExplorerIconContent"]
+      "Instance": [
+        "SerializedOverrides",
+        "ExplorerIconContent",
+        "SlimNormalizationData",
+        "UniqueId"
+      ]
     }
   }
 }"#,
@@ -5312,4 +5486,146 @@ fn local_rojo_end_to_end_build_hydrate_dehydrate_syncback() {
     );
     assert!(get_tags(r_p1_inst).is_some_and(|t| t.iter().any(|x| x == "Sacred")));
     assert!(find_instance_by_path(&rehyd, "Workspace/Maps/Village/VillageLamp").is_ok());
+
+    // 8. Verify .rbxm map container round-trip (like GreyboxLane/Corridor.rbxm) is byte-identical
+    //    across build -> hydrate -> Studio UniqueId stamp -> dehydrate -> syncback.
+    let mut lane_dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let corr_ref = lane_dom.insert(
+        lane_dom.root_ref(),
+        InstanceBuilder::new("Model").with_name("Corridor"),
+    );
+    lane_dom.insert(
+        corr_ref,
+        make_part("Floor", Vector3::new(100.0, 1.0, 16.0), CFrame::identity()),
+    );
+    lane_dom.insert(
+        corr_ref,
+        make_stub(
+            "Pole_A",
+            "props/totem_pole",
+            CFrame::new(Vector3::new(20.0, 0.5, 0.0), Matrix3::identity()),
+            vec![],
+            vec![],
+        ),
+    );
+    lane_dom.insert(
+        corr_ref,
+        make_stub(
+            "Pole_B",
+            "props/totem_pole",
+            CFrame::new(Vector3::new(50.0, 0.5, 0.0), Matrix3::identity()),
+            vec![("CarvingCount", Variant::Float64(9.0))],
+            vec!["LaneOverride"],
+        ),
+    );
+    fs::create_dir_all(repo.path().join("assets/maps/GreyboxLane")).unwrap();
+    let corridor_rbxm = repo.path().join("assets/maps/GreyboxLane/Corridor.rbxm");
+    write_binary_file_atomic(&corridor_rbxm, &lane_dom, lane_dom.root().children(), false).unwrap();
+
+    // Normalize through one build -> dehydrate -> syncback so Rojo writes its canonical .rbxm baseline
+    run_rojo(&["build", "build.project.json", "-o", "build/corr_raw1.rbxl"]);
+    repo.cmd()
+        .args([
+            "dehydrate",
+            "--input",
+            "build/corr_raw1.rbxl",
+            "--output",
+            "build/corr_dehyd1.rbxl",
+        ])
+        .assert()
+        .success();
+    run_rojo(&[
+        "syncback",
+        "syncback.project.json",
+        "--non-interactive",
+        "--input",
+        "build/corr_dehyd1.rbxl",
+    ]);
+    let baseline_corridor_bytes = fs::read(&corridor_rbxm).unwrap();
+
+    // Now run full round-trip: build -> hydrate -> simulate Studio UniqueIds -> dehydrate -> syncback
+    run_rojo(&["build", "build.project.json", "-o", "build/corr_raw2.rbxl"]);
+    repo.cmd()
+        .args([
+            "hydrate",
+            "--input",
+            "build/corr_raw2.rbxl",
+            "--output",
+            "build/corr_hyd2.rbxl",
+        ])
+        .assert()
+        .success();
+    let mut studio_saved = read_binary_file(&repo.path().join("build/corr_hyd2.rbxl")).unwrap();
+    let corr_ws_ref =
+        find_instance_by_path(&studio_saved, "Workspace/Maps/GreyboxLane/Corridor").unwrap();
+    let corr_desc: Vec<Ref> = studio_saved
+        .descendants_of(corr_ws_ref)
+        .map(|i| i.referent())
+        .collect();
+    for r in corr_desc {
+        if let Some(inst) = studio_saved.get_by_ref_mut(r) {
+            inst.properties.insert(
+                ustr("UniqueId"),
+                Variant::UniqueId(UniqueId::now().unwrap()),
+            );
+        }
+    }
+    write_binary_file_atomic(
+        &repo.path().join("build/corr_studio.rbxl"),
+        &studio_saved,
+        studio_saved.root().children(),
+        false,
+    )
+    .unwrap();
+
+    repo.cmd()
+        .args([
+            "dehydrate",
+            "--input",
+            "build/corr_studio.rbxl",
+            "--output",
+            "build/corr_dehyd2.rbxl",
+        ])
+        .assert()
+        .success();
+    run_rojo(&[
+        "syncback",
+        "syncback.project.json",
+        "--non-interactive",
+        "--input",
+        "build/corr_dehyd2.rbxl",
+    ]);
+    let after_corridor_bytes = fs::read(&corridor_rbxm).unwrap();
+    assert_eq!(
+        baseline_corridor_bytes, after_corridor_bytes,
+        "Corridor.rbxm churned across clean build -> hydrate -> Studio UniqueId -> dehydrate -> syncback round-trip"
+    );
+
+    let synced_corr = read_binary_file(&corridor_rbxm).unwrap();
+    let synced_pa = synced_corr
+        .get_by_ref(find_instance_by_path(&synced_corr, "Corridor/Pole_A").unwrap())
+        .unwrap();
+    assert_eq!(get_attributes(synced_pa).map(|a| a.len()), Some(2));
+    assert_eq!(
+        get_raw_string_attr(synced_pa, "PrefabId"),
+        Some("props/totem_pole")
+    );
+    assert!(get_tags(synced_pa).is_none_or(|t| t.is_empty()));
+
+    let synced_pb = synced_corr
+        .get_by_ref(find_instance_by_path(&synced_corr, "Corridor/Pole_B").unwrap())
+        .unwrap();
+    assert_eq!(
+        get_attributes(synced_pb).and_then(|a| a.get("CarvingCount")),
+        Some(&Variant::Float64(9.0))
+    );
+    assert!(
+        get_attributes(synced_pb)
+            .and_then(|a| a.get("Biome"))
+            .is_none()
+    );
+    assert_eq!(
+        get_tags(synced_pb).unwrap().iter().collect::<Vec<&str>>(),
+        vec!["LaneOverride"]
+    );
 }

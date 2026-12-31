@@ -1,17 +1,18 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use rbx_dom_weak::WeakDom;
-use rbx_types::Ref;
+use rbx_dom_weak::{WeakDom, ustr};
+use rbx_types::{Ref, Variant};
 use serde_json::json;
 
 use crate::catalog::PrefabCatalog;
 use crate::config::TotemConfig;
 use crate::diagnostics::{CommandOutcome, Diagnostic, EXIT_DIRTY_CHILD, EXIT_FAILURE};
 use crate::dom::{
-    TOTEM_CHILD_HASH_ATTR, clear_children, destroy_path_if_exists, get_attr_string, get_attributes,
-    get_prefab_id_attr, insert_totem_pivot_stub, is_collapsed_pivot_stub, read_binary_file,
-    resolve_model_pivot, serialize_binary_to_bytes, try_find_instance_by_path,
+    ROJO_ID_ATTR, ROJO_TARGET_PRIMARY_PART_ATTR, TOTEM_CHILD_HASH_ATTR, clear_children,
+    destroy_path_if_exists, get_attr_string, get_attributes, get_attributes_mut,
+    get_prefab_id_attr, get_raw_string_attr, insert_totem_pivot_stub, is_collapsed_pivot_stub,
+    read_binary_file, resolve_model_pivot, serialize_binary_to_bytes, try_find_instance_by_path,
     write_binary_file_atomic,
 };
 use crate::error::TotemError;
@@ -110,6 +111,22 @@ pub fn dehydrate(opts: &DehydrateOptions, config: &TotemConfig) -> CommandOutcom
         );
     }
 
+    let mut used_rojo_ids = match collect_surviving_rojo_ids(&dom, config) {
+        Ok(ids) => ids,
+        Err(err) => {
+            return CommandOutcome::failure(
+                EXIT_FAILURE,
+                "dehydrate",
+                json!({}),
+                vec![Diagnostic::error(
+                    "DEHYDRATE_COLLAPSE_ERROR",
+                    String::new(),
+                    err.to_string(),
+                )],
+            );
+        }
+    };
+
     let mut collapsed_refs: HashSet<Ref> = HashSet::new();
     let mut collapsed_count = 0usize;
     for search_root in &config.search_roots {
@@ -119,6 +136,7 @@ pub fn dehydrate(opts: &DehydrateOptions, config: &TotemConfig) -> CommandOutcom
                 root_ref,
                 &catalog,
                 config,
+                &mut used_rojo_ids,
                 &mut collapsed_refs,
                 &mut collapsed_count,
             )
@@ -280,11 +298,65 @@ fn check_dirty_children_recursive(
     Ok(())
 }
 
+fn collect_surviving_rojo_ids(
+    dom: &WeakDom,
+    config: &TotemConfig,
+) -> Result<HashSet<String>, TotemError> {
+    let search_root_refs: HashSet<Ref> = config
+        .search_roots
+        .iter()
+        .filter_map(|sr| try_find_instance_by_path(dom, sr))
+        .collect();
+    let mut used_ids = HashSet::new();
+
+    fn walk(
+        dom: &WeakDom,
+        node_ref: Ref,
+        in_search_root: bool,
+        search_root_refs: &HashSet<Ref>,
+        config: &TotemConfig,
+        used_ids: &mut HashSet<String>,
+    ) -> Result<(), TotemError> {
+        let Some(inst) = dom.get_by_ref(node_ref) else {
+            return Ok(());
+        };
+        if let Some(id) = get_raw_string_attr(inst, ROJO_ID_ATTR) {
+            used_ids.insert(id.to_string());
+        }
+        let here_in_search_root = in_search_root || search_root_refs.contains(&node_ref);
+        if here_in_search_root && get_prefab_id_attr(inst, &config.attribute_name)?.is_some() {
+            return Ok(());
+        }
+        for &child_ref in inst.children() {
+            walk(
+                dom,
+                child_ref,
+                here_in_search_root,
+                search_root_refs,
+                config,
+                used_ids,
+            )?;
+        }
+        Ok(())
+    }
+
+    walk(
+        dom,
+        dom.root_ref(),
+        false,
+        &search_root_refs,
+        config,
+        &mut used_ids,
+    )?;
+    Ok(used_ids)
+}
+
 fn collapse_outermost_placements(
     dom: &mut WeakDom,
     node_ref: Ref,
     catalog: &PrefabCatalog,
     config: &TotemConfig,
+    used_rojo_ids: &mut HashSet<String>,
     collapsed_refs: &mut HashSet<Ref>,
     collapsed_count: &mut usize,
 ) -> Result<(), TotemError> {
@@ -292,18 +364,35 @@ fn collapse_outermost_placements(
         return Ok(());
     }
 
-    let prefab_id_opt = {
+    let (prefab_id_opt, prev_rojo_primary_id) = {
         let inst = dom
             .get_by_ref(node_ref)
             .ok_or_else(|| TotemError::NotFound("missing instance during dehydrate".into()))?;
-        get_prefab_id_attr(inst, &config.attribute_name)?.map(str::to_owned)
+        (
+            get_prefab_id_attr(inst, &config.attribute_name)?.map(str::to_owned),
+            get_raw_string_attr(inst, ROJO_TARGET_PRIMARY_PART_ATTR).map(str::to_owned),
+        )
     };
 
     if let Some(prefab_id) = prefab_id_opt {
         collapsed_refs.insert(node_ref);
         let current_pivot = resolve_model_pivot(dom, node_ref);
         clear_children(dom, node_ref);
-        insert_totem_pivot_stub(dom, node_ref, current_pivot);
+        let pivot_ref = insert_totem_pivot_stub(dom, node_ref, current_pivot);
+
+        if let Some(id) = prev_rojo_primary_id {
+            if !id.is_empty() && used_rojo_ids.insert(id.clone()) {
+                if let Some(pivot_inst) = dom.get_by_ref_mut(pivot_ref) {
+                    get_attributes_mut(pivot_inst)
+                        .insert(ROJO_ID_ATTR.to_string(), Variant::String(id));
+                }
+            } else if let Some(model) = dom.get_by_ref_mut(node_ref)
+                && let Some(Variant::Attributes(attrs)) =
+                    model.properties.get_mut(&ustr("Attributes"))
+            {
+                attrs.remove(ROJO_TARGET_PRIMARY_PART_ATTR);
+            }
+        }
 
         let canon_root = catalog
             .prefabs
@@ -332,6 +421,7 @@ fn collapse_outermost_placements(
             child_ref,
             catalog,
             config,
+            used_rojo_ids,
             collapsed_refs,
             collapsed_count,
         )?;

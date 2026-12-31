@@ -15,7 +15,8 @@ use crate::dom::{
     get_cframe, get_prefab_id_attr, get_tags, get_world_pivot_data, insert_totem_pivot_stub,
     is_base_part, is_collapsed_pivot_stub, prefab_id_to_path, read_binary_file,
     remap_instance_refs, resolve_model_pivot, serialize_binary_to_bytes, set_model_world_pivot,
-    sorted_dedup_tags, strip_unique_ids, validate_prefab_id, write_binary_file_atomic,
+    sorted_dedup_tags, strip_rojo_syncback_attrs, strip_unique_ids, validate_prefab_id,
+    write_binary_file_atomic,
 };
 use crate::error::TotemError;
 use crate::hash::{
@@ -439,6 +440,7 @@ pub fn promote(opts: &PromoteOptions, config: &TotemConfig) -> CommandOutcome {
     }
 
     strip_unique_ids(&mut extracted_dom, extracted_root_ref);
+    strip_rojo_syncback_attrs(&mut extracted_dom, extracted_root_ref);
 
     let final_diags = validate_dom_in_memory(&extracted_dom, config, true);
     if !final_diags.is_empty() {

@@ -14,6 +14,8 @@ use crate::error::TotemError;
 
 pub const TOTEM_PIVOT_NAME: &str = "_TotemPivot";
 pub const TOTEM_CHILD_HASH_ATTR: &str = "TotemChildHash";
+pub const ROJO_ID_ATTR: &str = "Rojo_Id";
+pub const ROJO_TARGET_PRIMARY_PART_ATTR: &str = "Rojo_Target_PrimaryPart";
 
 const MAX_BINARY_CHUNK_BYTES: usize = 512 * 1024 * 1024;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -914,6 +916,34 @@ pub fn strip_unique_ids(dom: &mut WeakDom, root_ref: Ref) {
     for r in refs {
         if let Some(inst) = dom.get_by_ref_mut(r) {
             inst.properties.remove(&uid_key);
+        }
+    }
+}
+
+/// Strip Rojo syncback tracking attributes (`Rojo_Id`, `Rojo_Target_*`) from `root_ref` and all its descendants.
+pub fn strip_rojo_syncback_attrs(dom: &mut WeakDom, root_ref: Ref) {
+    let refs: Vec<Ref> = dom
+        .descendants_of(root_ref)
+        .map(|inst| inst.referent())
+        .collect();
+    let attrs_key = ustr("Attributes");
+    for r in refs {
+        if let Some(inst) = dom.get_by_ref_mut(r)
+            && let Some(Variant::Attributes(attrs)) = inst.properties.get_mut(&attrs_key)
+        {
+            let keys: Vec<String> = attrs
+                .iter()
+                .filter_map(|(k, _)| {
+                    if k == ROJO_ID_ATTR || k.starts_with("Rojo_Target_") {
+                        Some(k.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for k in keys {
+                attrs.remove(k.as_str());
+            }
         }
     }
 }
