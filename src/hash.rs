@@ -694,12 +694,12 @@ fn collect_sorted_hashable_properties<'a>(
     map
 }
 
-/// Compute the pivot-relative BLAKE3 child hash (`_TotemChildHash`) for the `Model` at `model_ref`.
+/// Compute the pivot-relative BLAKE3 child hash (`TotemChildHash`) for the `Model` at `model_ref`.
 pub fn compute_child_hash(dom: &WeakDom, model_ref: Ref) -> Result<String, TotemError> {
     compute_child_hash_with_attr(dom, model_ref, "PrefabId")
 }
 
-/// Compute the pivot-relative BLAKE3 child hash (`_TotemChildHash`) for the `Model` at `model_ref`,
+/// Compute the pivot-relative BLAKE3 child hash (`TotemChildHash`) for the `Model` at `model_ref`,
 /// stopping at nested prefab boundaries marked by `attr_name`.
 pub fn compute_child_hash_with_attr(
     dom: &WeakDom,
