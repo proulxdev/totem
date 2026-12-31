@@ -1,12 +1,19 @@
 from_latest_tag = false
-ignore_merge_commits = false
+tag_prefix = "v"
+ignore_merge_commits = true
 ignore_fixup_commits = false
 disable_changelog = false
 disable_bump_commit = false
-branch_whitelist = ["main"]
+branch_whitelist = ["main", "release/**"]
 pre_bump_hooks = [
-  "cargo test --locked",
+  '''python3 -c 'import pathlib, re; p = pathlib.Path("Cargo.toml"); t, n = re.subn(r"(?m)^(\[package\][^\[]*?^version\s*=\s*\")[^\"]+(\")", lambda m: m.group(1) + "{{version}}" + m.group(2), p.read_text(), count=1); assert n == 1; p.write_text(t); a = pathlib.Path("apm.yml"); t2, n2 = re.subn(r"(?m)^(version:\s*)\S+", lambda m: m.group(1) + "{{version}}", a.read_text(), count=1); assert n2 == 1; a.write_text(t2)' ''',
+  "cargo update --workspace --offline",
+  "git add Cargo.toml Cargo.lock apm.yml",
+  "cargo fmt --check",
   "cargo clippy --all-targets -- -D warnings",
+  "cargo test --all-targets --locked",
+  "apm audit --ci --no-policy",
+  "git ls-files -z | xargs -0 betterleaks fs --log-level=warn --redact --no-banner --",
 ]
 post_bump_hooks = []
 
