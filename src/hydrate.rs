@@ -20,7 +20,7 @@ use crate::dom::{
 };
 use crate::error::TotemError;
 use crate::hash::compute_child_hash_with_attr;
-use crate::validate::validate_dom_in_memory;
+use crate::validate::{validate_catalog_banned_classes, validate_dom_in_memory};
 
 const MAX_PLACE_EXPANDED_INSTANCES: usize = 2_000_000;
 
@@ -104,6 +104,11 @@ pub fn hydrate(opts: &HydrateOptions, config: &TotemConfig) -> CommandOutcome {
             return CommandOutcome::failure(EXIT_FAILURE, "hydrate", json!({}), diags);
         }
     };
+
+    let catalog_banned_diags = validate_catalog_banned_classes(&catalog, config);
+    if !catalog_banned_diags.is_empty() {
+        return CommandOutcome::failure(EXIT_FAILURE, "hydrate", json!({}), catalog_banned_diags);
+    }
 
     if opts.release {
         destroy_path_if_exists(&mut dom, &config.palette.target_path);
