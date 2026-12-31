@@ -13,7 +13,7 @@ use totem::{
 #[command(
     name = "totem",
     version,
-    about = "Offline prefab builder for Fully Managed Rojo repositories"
+    about = "Reusable Roblox Models for Rojo without Cloud Packages"
 )]
 struct Cli {
     /// Path to totem.toml configuration file
