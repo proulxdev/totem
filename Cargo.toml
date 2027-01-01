@@ -2,13 +2,24 @@
 name = "totem"
 version = "0.2.2"
 edition = "2024"
-publish = false
 description = "Reusable Roblox Models for Rojo without Cloud Packages"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/proulxdev/totem"
 homepage = "https://github.com/proulxdev/totem#readme"
 readme = "README.md"
 rust-version = "1.88"
+keywords = ["roblox", "rojo", "prefab", "gamedev", "cli"]
+categories = ["command-line-utilities", "development-tools", "game-development"]
+exclude = [
+  ".agents/",
+  ".apm/",
+  ".github/",
+  "apm.lock.yaml",
+  "apm.yml",
+  "cog.toml",
+  "hk.pkl",
+  "mise.toml",
+]
 
 [dependencies]
 blake3 = "1.8"
