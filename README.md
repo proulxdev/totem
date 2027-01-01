@@ -2,6 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/proulxdev/totem/ci.yml?branch=main&style=flat-square)](https://github.com/proulxdev/totem/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/proulxdev/totem?style=flat-square)](https://github.com/proulxdev/totem/releases)
+[![Crates.io](https://img.shields.io/crates/v/totem?style=flat-square)](https://crates.io/crates/totem)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg?style=flat-square)](#license)
 
 Reusable Roblox Models for Rojo without Cloud Packages.
@@ -17,6 +18,7 @@ Totem moves that swap to build time. Store one copy of each reusable model in `a
 
 Requires Rojo `7.7.1+`.
 
+- **Cargo:** `cargo install totem --locked`
 - **mise:** `mise use github:proulxdev/totem`
 - **Rokit:** `rokit add proulxdev/totem`
 - **Prebuilt binaries:** download from [GitHub Releases](https://github.com/proulxdev/totem/releases) (`macos-aarch64`, `macos-x86_64`, `windows-x86_64`, `linux-x86_64`, `linux-aarch64`)
