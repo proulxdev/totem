@@ -2,6 +2,15 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.3](https://github.com/proulxdev/totem/compare/69784096dc504de282f2b880be6ea5d54f3db42f..v0.2.3) - 2027-01-01
+#### Continuous Integration
+- add MSRV, package check, and crates.io publish job - ([a3c7f0f](https://github.com/proulxdev/totem/commit/a3c7f0fc0d409bca3c7ed7b1d33f0d2183022864)) - Cameron Proulx
+#### Chores
+- (**crate**) configure metadata, docs, and Cargo install - ([828a23d](https://github.com/proulxdev/totem/commit/828a23d62d415b9026b83e3f5038ab1ce1fac9ae)) - Cameron Proulx
+- (**license**) dual-license under MIT OR Apache-2.0 - ([6978409](https://github.com/proulxdev/totem/commit/69784096dc504de282f2b880be6ea5d54f3db42f)) - Cameron Proulx
+
+- - -
+
 ## [v0.2.2](https://github.com/proulxdev/totem/compare/6b9880b8235071c16a22a98a2dc42602106b8f3f..v0.2.2) - 2026-12-31
 #### Bug Fixes
 - (**hash**) encode TotemChildHash as Play-safe v1 base64 - ([6b9880b](https://github.com/proulxdev/totem/commit/6b9880b8235071c16a22a98a2dc42602106b8f3f)) - Cameron Proulx
