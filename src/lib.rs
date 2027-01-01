@@ -1,5 +1,9 @@
-//! Build-time prefab hydration, dehydration, promotion, and validation for
-//! [Rojo](https://rojo.rs/) projects.
+//! Build-time `.rbxm` prefab hydration, dehydration, promotion, and validation for
+//! [Fully Managed Rojo](https://create.roblox.com/docs/projects/rojo/fully-managed)
+//! projects.
+//!
+//! Totem provides package-style model links in Git without Roblox Packages,
+//! runtime marker-swapping scripts, or duplicated copies in map `.rbxm` files.
 //!
 //! `totem` is primarily a CLI tool (`cargo install totem --locked`). The
 //! library entry points below back the CLI and integration tests; the Rust

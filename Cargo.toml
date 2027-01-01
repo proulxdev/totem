@@ -2,13 +2,13 @@
 name = "totem"
 version = "0.2.3"
 edition = "2024"
-description = "Reusable Roblox Models for Rojo without Cloud Packages"
+description = "Build-time .rbxm prefab links for Rojo without Roblox Packages or runtime scripts"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/proulxdev/totem"
 homepage = "https://github.com/proulxdev/totem#readme"
 readme = "README.md"
 rust-version = "1.88"
-keywords = ["roblox", "rojo", "prefab", "gamedev", "cli"]
+keywords = ["roblox", "rojo", "rbxm", "prefab", "cli"]
 categories = ["command-line-utilities", "development-tools", "game-development"]
 exclude = [
   ".agents/",
