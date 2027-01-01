@@ -12,6 +12,7 @@ pre_bump_hooks = [
   "cargo fmt --check",
   "cargo clippy --all-targets -- -D warnings",
   "cargo test --all-targets --locked",
+  "cargo publish --dry-run --locked --allow-dirty",
   "apm audit --ci --no-policy",
   "git ls-files -z | xargs -0 betterleaks fs --log-level=warn --redact --no-banner --",
 ]
