@@ -1,5 +1,5 @@
 name: totem
-version: 0.2.2
+version: 0.2.3
 description: Reusable Roblox Models for Rojo without Cloud Packages
 dependencies:
   apm:
