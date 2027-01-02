@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.4](https://github.com/proulxdev/totem/compare/e85b183d104adff7440d21b6e3279cd376151419..v0.2.4) - 2027-01-01
+#### Documentation
+- update README copy, comparison tables, and FAQ - ([e85b183](https://github.com/proulxdev/totem/commit/e85b183d104adff7440d21b6e3279cd376151419)) - Cameron Proulx
+#### Chores
+- align crate, CLI, and APM copy with search terms - ([2ad2fff](https://github.com/proulxdev/totem/commit/2ad2fff215e14032592cd8d8b38a01003ee76e8b)) - Cameron Proulx
+
+- - -
+
 ## [v0.2.3](https://github.com/proulxdev/totem/compare/69784096dc504de282f2b880be6ea5d54f3db42f..v0.2.3) - 2027-01-01
 #### Continuous Integration
 - add MSRV, package check, and crates.io publish job - ([a3c7f0f](https://github.com/proulxdev/totem/commit/a3c7f0fc0d409bca3c7ed7b1d33f0d2183022864)) - Cameron Proulx

@@ -1,5 +1,5 @@
 name: totem
-version: 0.2.3
+version: 0.2.4
 description: Build-time .rbxm prefab links for Rojo without Roblox Packages or runtime scripts
 dependencies:
   apm:
